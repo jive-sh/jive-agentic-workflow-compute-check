@@ -1,0 +1,59 @@
+{
+  "$schema": "./package.schema.json",
+  "name": "jive-agentic-workflow-compute-check",
+  "description": "The compute check workflow: each request runs one step on a machine the organization's launcher starts, which writes a file through the organization, reads it back and keeps the machine's description, proving the compute path end to end.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "jive:cicd:get-config": "jive-agentic-workflow cicd get-config",
+    "jive:cicd:build": "jive-agentic-workflow cicd build",
+    "jive:cicd:audit": "tsc --noEmit -p tsconfig.json && bun test src",
+    "jive:cicd:deploy:plan": "jive-agentic-workflow cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "jive-agentic-workflow cicd upload-artifacts",
+    "jive:cicd:deploy": "jive-agentic-workflow cicd deploy",
+    "compile": "jive-agentic-workflow compile"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "jive": {
+    "cicd": {
+      "deploy": {
+        "verb": "Publish Tag",
+        "branches": {
+          "main": [
+            "latest"
+          ]
+        },
+        "previews": false,
+        "sequentially": true
+      },
+      "runsOnPullRequests": true,
+      "runsOn": "ubuntu-latest",
+      "requiredSecrets": [
+        "NPM_TOKEN"
+      ]
+    },
+    "library": {
+      "daemons": [],
+      "copy": [
+        "README.md"
+      ],
+      "provisionWithJive": null
+    }
+  },
+  "peerDependencies": {
+    "@jive-sh/workflow-platform": "^1.9.1 || ^2.0.0",
+    "effect": "^4.1.7"
+  },
+  "devDependencies": {
+    "@jive-sh/workflow-platform": "1.10.2",
+    "@types/bun": "^1.4.5",
+    "convex": "^1.51.0",
+    "effect": "4.1.7",
+    "jive-abstract-agentic-workflow": "0.3.0",
+    "typescript": "^5.9.3"
+  }
+}
