@@ -17,7 +17,8 @@ Any workflow that runs steps on machines (an agent step that needs its own compu
 relies on that same path, so a `checked` task is the evidence that such a workflow can run.
 
 This package is a library: its pipeline publishes it to npm, and an organization (`jive-abstract-organization`)
-installs the workflow from `jive-agentic-workflow-compute-check/workflows`.
+installs the workflow from `jive-agentic-workflow-compute-check/workflows`, under the name
+`jive-agentic-workflow-compute-check/workflow-names` lists.
 
 ## The path of one request
 
@@ -61,26 +62,35 @@ the connection the organization binds `machines` to. A task can't be created whi
 
 ## Installing it in an organization
 
-An organization's server, made with `jive create organization` from `jive-abstract-organization`, installs it in four
-places:
+An organization's server, made with `jive create organization` from `jive-abstract-organization`, installs it in five
+places. Add workflow (jive-abstract-organization 0.23.0) writes the first three, and the organization writes the other two.
 
 1. `package.json`: the dependency, `"jive-agentic-workflow-compute-check": "<version>"`.
-2. `src/convex/installed.ts`: the workflow in the list of installed workflows.
+2. `src/convex/installed.ts`: the workflow's name in the list `convex.config.ts` installs one component per name from.
+   The names module imports nothing, so the config loads none of the workflow's code.
 
    ```ts
-   import { computeCheck } from "jive-agentic-workflow-compute-check/workflows"
+   import { workflowNames as computeCheckWorkflowNames } from "jive-agentic-workflow-compute-check/workflow-names"
 
-   export const workflows = [computeCheck]
+   export const workflowNames: ReadonlyArray<string> = [...computeCheckWorkflowNames]
    ```
 
-3. `package.json`, `jive.organization.resources`: the binding of `machines` to a compute connection of the
+3. `src/convex/installedWorkflows.ts`: the workflow's definition in the list the modules that run workflows read.
+
+   ```ts
+   import { workflows as computeCheck } from "jive-agentic-workflow-compute-check/workflows"
+
+   export const workflows: ReadonlyArray<Workflow.WorkflowDefinition<any, any>> = [...computeCheck]
+   ```
+
+4. `package.json`, `jive.organization.resources`: the binding of `machines` to a compute connection of the
    organization and the pool its machines run in.
 
    ```json
    { "workflow": "computeCheck", "resource": "machines", "connection": "computeDigitalOcean:<connection id>", "instance": "<pool>" }
    ```
 
-4. `src/convex/computeLauncher.ts`: the machines the launcher starts for it, which install this package beside the
+5. `src/convex/computeLauncher.ts`: the machines the launcher starts for it, which install this package beside the
    platform and import the workflow from it.
 
    ```ts

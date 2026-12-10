@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "name": "jive-agentic-workflow-compute-check",
   "description": "The compute check workflow: each request runs one step on a machine the organization's launcher starts, which writes a file through the organization, reads it back and keeps the machine's description, proving the compute path end to end.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -45,15 +45,15 @@
     }
   },
   "peerDependencies": {
-    "@jive-sh/workflow-platform": "^1.9.1 || ^2.0.0",
+    "@jive-sh/workflow-platform": "^1.11.0 || ^2.0.0",
     "effect": "^4.1.7"
   },
   "devDependencies": {
-    "@jive-sh/workflow-platform": "1.10.2",
+    "@jive-sh/workflow-platform": "1.18.1",
     "@types/bun": "^1.4.5",
     "convex": "^1.51.0",
     "effect": "4.1.7",
-    "jive-abstract-agentic-workflow": "0.3.0",
+    "jive-abstract-agentic-workflow": "0.5.0",
     "typescript": "^5.9.3"
   }
 }
