@@ -1,34 +1,57 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The compute check: a request starts a task, its one step On mounted machine runs on a machine the workflow platform
-     starts for the workflow's compute worker resource, and the task ends checked or failed. jive:kind and jive:export bind each
-     element to the value src/index.ts exports. -->
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
                   xmlns:jive="https://jive.sh/schema/workflow/1"
                   id="computeMountCheckDefinitions" targetNamespace="https://jive.sh/workflows">
   <bpmn:signal id="requestSignal" name="a request" />
   <bpmn:process id="computeMountCheck" name="Compute mount check" isExecutable="true" jive:export="computeMountCheck" jive:module="./src/compute-check.ts">
     <bpmn:startEvent id="request" name="a request" jive:kind="request">
-      <bpmn:outgoing>toOnMachine</bpmn:outgoing>
+      <bpmn:outgoing>toSeed</bpmn:outgoing>
       <bpmn:signalEventDefinition signalRef="requestSignal" />
     </bpmn:startEvent>
+    <bpmn:serviceTask id="seedInputs" name="Seed fixture" jive:kind="code" jive:export="seedInputs">
+      <bpmn:incoming>toSeed</bpmn:incoming>
+      <bpmn:outgoing>toSeedResult</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="seedResult" name="seeded?" jive:ends="seedInputs">
+      <bpmn:incoming>toSeedResult</bpmn:incoming>
+      <bpmn:outgoing>toOnMachine</bpmn:outgoing>
+      <bpmn:outgoing>seedFailed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
     <bpmn:serviceTask id="onMountedMachine" name="On mounted machine" jive:kind="code" jive:export="onMountedMachine">
       <bpmn:incoming>toOnMachine</bpmn:incoming>
       <bpmn:outgoing>toResult</bpmn:outgoing>
     </bpmn:serviceTask>
     <bpmn:exclusiveGateway id="result" name="verified?" jive:ends="onMountedMachine">
       <bpmn:incoming>toResult</bpmn:incoming>
-      <bpmn:outgoing>toChecked</bpmn:outgoing>
+      <bpmn:outgoing>toCleanup</bpmn:outgoing>
       <bpmn:outgoing>toFailed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="cleanupInputs" name="Clean fixture" jive:kind="code" jive:export="cleanupInputs">
+      <bpmn:incoming>toCleanup</bpmn:incoming>
+      <bpmn:outgoing>toCleanupResult</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="cleanupResult" name="cleaned?" jive:ends="cleanupInputs">
+      <bpmn:incoming>toCleanupResult</bpmn:incoming>
+      <bpmn:outgoing>toChecked</bpmn:outgoing>
+      <bpmn:outgoing>cleanupFailed</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:endEvent id="endFailed" name="failed" jive:end="failed">
       <bpmn:incoming>toFailed</bpmn:incoming>
+      <bpmn:incoming>seedFailed</bpmn:incoming>
+      <bpmn:incoming>cleanupFailed</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:endEvent id="endChecked" name="checked" jive:end="checked">
       <bpmn:incoming>toChecked</bpmn:incoming>
     </bpmn:endEvent>
-    <bpmn:sequenceFlow id="toOnMachine" sourceRef="request" targetRef="onMountedMachine" />
+    <bpmn:sequenceFlow id="toSeed" sourceRef="request" targetRef="seedInputs" />
+    <bpmn:sequenceFlow id="toSeedResult" sourceRef="seedInputs" targetRef="seedResult" />
+    <bpmn:sequenceFlow id="toOnMachine" name="seeded" sourceRef="seedResult" targetRef="onMountedMachine" />
+    <bpmn:sequenceFlow id="seedFailed" name="failed" sourceRef="seedResult" targetRef="endFailed" />
     <bpmn:sequenceFlow id="toResult" sourceRef="onMountedMachine" targetRef="result" />
-    <bpmn:sequenceFlow id="toChecked" name="checked" sourceRef="result" targetRef="endChecked" />
+    <bpmn:sequenceFlow id="toCleanup" name="checked" sourceRef="result" targetRef="cleanupInputs" />
+    <bpmn:sequenceFlow id="toCleanupResult" sourceRef="cleanupInputs" targetRef="cleanupResult" />
+    <bpmn:sequenceFlow id="toChecked" name="cleaned" sourceRef="cleanupResult" targetRef="endChecked" />
+    <bpmn:sequenceFlow id="cleanupFailed" name="failed" sourceRef="cleanupResult" targetRef="endFailed" />
     <bpmn:sequenceFlow id="toFailed" name="failed" sourceRef="result" targetRef="endFailed" />
   </bpmn:process>
 </bpmn:definitions>

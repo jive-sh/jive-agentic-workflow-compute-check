@@ -2,7 +2,7 @@
   "$schema": "./package.schema.json",
   "name": "jive-agentic-workflow-compute-check",
   "description": "Check a platform worker and the organization file store, with a separate opt-in workflow for read-only filesystem acceptance.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MIT",
   "type": "module",
   "scripts": {

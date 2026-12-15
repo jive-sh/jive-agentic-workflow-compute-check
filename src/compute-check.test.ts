@@ -25,11 +25,15 @@ describe("the compute check's graph", () => {
       name: "computeMountCheck", endStates: ["checked", "failed"],
       resources: { machines: { provider: "compute", type: "worker", permissions: ["run"] },
         inputs: { provider: "compute", type: "filesystem", permissions: ["mount"] } },
-      steps: [{ id: "onMountedMachine", retries: { limit: 1, delayMs: 0, giveUp: "failed" },
-        access: { services: ["FileStore"], resources: ["machines", "inputs"] },
-        machine: { most: 1, cpus: 1, memoryGib: 1, timeoutSeconds: 600,
-          filesystems: [{ filesystem: "inputs", path: "/mnt/compute-check", readOnly: true }] } }],
     })
+    const proofSteps = packageWorkflows.computeMountCheck.graph.steps
+    expect(proofSteps.map(step => step.id).sort()).toEqual(["cleanupInputs", "onMountedMachine", "seedInputs"])
+    for (const step of proofSteps) {
+      expect(step.access?.resources).toEqual(["machines", "inputs"])
+      expect(step.access?.services).toContain("Resources")
+      expect(step.machine).toMatchObject({ most: 1, cpus: 1, memoryGib: 1, timeoutSeconds: 600,
+        filesystems: [{ filesystem: "inputs", path: "/mnt/compute-check", readOnly: step.id === "onMountedMachine" }] })
+    }
   })
 })
 
@@ -52,6 +56,15 @@ class FakePlatform implements IWorkflowPlatformClient {
   *heartbeat() {}
   *findTasks() {
     return []
+  }
+  readonly placementCalls: unknown[] = []
+  placementStatus = "verified"
+  resourceCalls() {
+    const platform = this
+    return Option.some({ *call(input: unknown) {
+      platform.placementCalls.push(input)
+      return { status: platform.placementStatus }
+    } })
   }
 }
 
@@ -80,15 +93,18 @@ const fakeOrganizationSite = () => {
 
 describe("the compute check on a compute worker", () => {
   test.each([
-    { workflow: "computeCheck", step: "onMachine", mounted: false },
-    { workflow: "computeMountCheck", step: "onMountedMachine", mounted: true },
-  ])("$workflow runs the correct check and keeps its report", async ({ workflow, step, mounted }) => {
+    { workflow: "computeCheck", step: "onMachine", mounted: false, status: "verified" },
+    { workflow: "computeMountCheck", step: "onMountedMachine", mounted: true, status: "verified" },
+    { workflow: "computeMountCheck", step: "onMountedMachine", mounted: true, status: "refused" },
+    { workflow: "computeMountCheck", step: "seedInputs", mounted: true, status: "refused" },
+  ])("$workflow $step with placement $status", async ({ workflow, step, mounted, status }) => {
     const site = fakeOrganizationSite()
     const read = spyOn(mountedInputs, "read").mockResolvedValue("jive-compute-check\n")
     const write = spyOn(mountedInputs, "write").mockRejectedValue(Object.assign(new Error(), { code: "EROFS" }))
     process.env["JIVE_WORKER_ID"] = "checks/one"
     try {
       const platform = new FakePlatform([{ run: "run-9", workflow, step, task: { id: "task-9", fields: mounted ? { fixture } : {}, files: [], notes: [] } }])
+      platform.placementStatus = status
       // The environment the platform gives a machine for this workflow.
       const environment: ComputeWorkerEnvironment = {
         JIVE_ORGANIZATION_URL: "https://unused.convex.cloud",
@@ -111,6 +127,15 @@ describe("the compute check on a compute worker", () => {
       )
       expect(exit).toEqual(Exit.succeed(1))
       expect(platform.takes[0]).toEqual([{ workflow, step }])
+      expect(platform.placementCalls).toEqual(mounted ?
+        [{ run: "run-9", resource: "machines", module: "workers", function: "getPlacement", args: {} }] : [])
+      if (status === "refused") {
+        expect(platform.completions).toEqual([])
+        expect(read).not.toHaveBeenCalled()
+        expect(write).not.toHaveBeenCalled()
+        expect(site.kept.size).toBe(0)
+        return
+      }
       expect(platform.completions).toEqual([
         { endState: "checked", fields: { ...(mounted ? { fixture } : {}), machine: "checks/one" }, files: [{ name: "machine.json", ref: "run-9/machine.json" }],
           note: expect.stringContaining(mounted ? "(EROFS)" : "The organization returned the same file.") },

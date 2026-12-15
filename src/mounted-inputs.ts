@@ -23,3 +23,37 @@ export function* verifyMount(fixture: string) {
   if (!readOnlyError(attempt.failure)) return yield* Effect.fail(new Error("Expected EROFS on the mounted filesystem", { cause: attempt.failure }))
   return { input, contents, write: attempt.failure.code } as const
 }
+
+const seedScript = `cd "$1"
+set -C
+mkdir "$2"
+cd "$2"
+printf "%s:%s\\n" "$2" "$3" > owner
+printf "jive-compute-check\\n" > known.txt`
+
+const cleanupScript = `cd "$1"
+test ! -L "$2"
+test -d "$2"
+cd "$2"
+test ! -L owner
+test "$(cat owner)" = "$2:$3"
+rm -f known.txt write-probe owner
+cd ..
+rmdir "$2"
+test ! -e "$2"`
+
+/** Prepare or clean only this request's directory on its already verified mount. */
+export function* changeFixture({ fixture, job, operation }: {
+  fixture: string
+  job: string | undefined
+  operation: "seed" | "cleanup"
+}) {
+  if (!isFixture(fixture) || !job || !/^[0-9]+-[0-9]+$/.test(job)) {
+    return yield* Effect.fail(new Error("Invalid fixture owner"))
+  }
+  yield* Effect.tryPromise(async () => {
+    const process = Bun.spawn(["sh", "-ec", operation === "seed" ? seedScript : cleanupScript, "sh", mountPath, fixture, job])
+    const status = await process.exited
+    if (status !== 0) throw new Error(`Fixture ${operation} exited with status ${status}`)
+  })
+}

@@ -1,7 +1,7 @@
-import { FileStore, machineCommand, Workflow } from "@jive-sh/workflow-platform"
+import { FileStore, machineCommand, Resources, Workflow } from "@jive-sh/workflow-platform"
 import { Effect } from "effect"
 import manifest from "../../package.json"
-import { verifyMount, mountPath } from "../mounted-inputs"
+import { changeFixture, verifyMount, mountPath } from "../mounted-inputs"
 import { computeCheckTask, computeMountCheckTask } from "../task"
 
 /** The same command runs from the source tree and the published workflow package. */
@@ -34,12 +34,51 @@ export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
   endStates: ["checked", "failed"],
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: { ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: true }] },
-  access: { resources: ["machines", "inputs"], services: [FileStore.FileStore] },
+  access: { resources: ["machines", "inputs"], services: [FileStore.FileStore, Resources.Resources] },
   run: function* (task) {
+    yield* requirePlacement()
     const mount = yield* verifyMount(task.fields.fixture)
     return yield* reportMachine(mount)
   },
 })
+
+const writableProofMachine = { ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: false }] } as const
+const fixtureAccess = { resources: ["machines", "inputs"], services: [Resources.Resources] } as const
+
+export const seedInputs = Workflow.stepsOf(computeMountCheckTask).code({
+  endStates: ["seeded", "failed"],
+  retries: { limit: 1, delayMs: 0, giveUp: "failed" },
+  machine: writableProofMachine,
+  access: fixtureAccess,
+  run: function* ({ fields }) {
+    yield* requirePlacement()
+    yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "seed" })
+    return { endState: "seeded" }
+  },
+})
+
+export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
+  endStates: ["cleaned", "failed"],
+  retries: { limit: 1, delayMs: 0, giveUp: "failed" },
+  machine: writableProofMachine,
+  access: fixtureAccess,
+  run: function* ({ fields }) {
+    yield* requirePlacement()
+    yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "cleanup" })
+    return { endState: "cleaned" }
+  },
+})
+
+/** This call belongs to the active run. The server reads and saves placement while its caller waits. */
+function* requirePlacement() {
+  const resources = yield* Resources.Resources
+  const receipt = yield* Effect.gen(() => resources.call({
+    resource: "machines", module: "workers", function: "getPlacement",
+  })).pipe(Effect.timeout("30 seconds"))
+  if (typeof receipt !== "object" || receipt === null || !("status" in receipt) || receipt.status !== "verified") {
+    return yield* Effect.fail(new Error("The organization did not verify the live machine placement"))
+  }
+}
 
 function* reportMachine(mount?: { input: string; contents: string; write: "EROFS" }) {
   // Only globals: Convex bundles this definition for its own runtime, which has no node:os.

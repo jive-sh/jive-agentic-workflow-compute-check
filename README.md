@@ -26,19 +26,20 @@ the worker ID, CPU count, memory, Bun version and timing.
 
 ## Test a read-only mount
 
-1. Reserve a filesystem exclusively for the test. On a separate writable mount, create a new directory
-   named `proof-` followed by 32 random lowercase hexadecimal digits. Write `known.txt` inside it with
-   the bytes `jive-compute-check` followed by one LF. Remove the writer.
-2. Keep `computeMountCheck.machines` bound to the test pool and bind `computeMountCheck.inputs` to the exact
-   `<pool>/<name>` filesystem on that connection. The workflow requests only the `mount` permission.
-   Submit the `request` event to `computeMountCheck` with the directory name in `fields.fixture`.
-3. Check the task's `machine.json` and step result. The `onMountedMachine` step reads the known bytes under
+1. Use the organization's proof submission with an exclusive share verified by its provider ID.
+   Keep `computeMountCheck.machines` bound to the test pool and pin `computeMountCheck.inputs` to that ID
+   on the same connection. The workflow declares `mount` on its filesystem.
+2. `computeMountCheck › seedInputs` writes `known.txt` in the request's fixture directory on a writable mount.
+   Each step waits for the organization to verify the live worker's region and VPC against the pinned share
+   before accessing the mount.
+3. Check the task's `machine.json` and step result. `computeMountCheck › onMountedMachine` reads the known bytes under
    `/mnt/compute-check/<fixture>` and tries to create `write-probe` there. Only `EROFS` proves that the
    operating system refused a write to a read-only filesystem. A successful write, wrong bytes or another
    error fails the check. The report includes the input path, contents and write error.
-4. Retain the task and report reference. Withdraw the proof input binding on success or failure, wait for
-   the proof workers to stop and remove only the owned directory and test files. Reconcile a queued
-   request before binding the input again. Normal requests can continue throughout.
+4. `computeMountCheck › cleanupInputs` removes the owned fixture directory on the pinned share. After
+   success the organization retains the task, report and placement receipt, withdraws the input binding
+   and waits for the proof workers to stop. A failed reserved-share proof with unfinished cleanup
+   must be reconciled before the next proof.
 
 The package's GitHub pipeline compiles both BPMN files and checks both definitions and worker paths.
 The organization runs the separate, opt-in cloud acceptance fixture.
