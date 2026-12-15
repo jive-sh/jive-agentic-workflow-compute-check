@@ -2,7 +2,9 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
 import { type ComputeWorkerEnvironment, type IWorkflowPlatformClient, runComputeWorker, type TakenStep, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/index.ts"
 import { Effect, Exit, Option, pipe } from "effect"
 import { FetchHttpClient } from "effect/http"
-import { mountedInputs, verifyMount } from "./mounted-inputs"
+import { mkdtemp, rm, symlink } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { changeFixture, mountedInputs, verifyMount } from "./mounted-inputs"
 import * as packageWorkflows from "./generated/workflows"
 
 afterEach(() => mock.restore())
@@ -26,6 +28,17 @@ describe("the compute check's graph", () => {
       resources: { machines: { provider: "compute", type: "worker", permissions: ["run"] },
         inputs: { provider: "compute", type: "filesystem", permissions: ["mount"] } },
     })
+    expect(packageWorkflows.computeMountCheck.graph.lines.map(line => line.id).sort()).toEqual([
+      "event.request>step.seedInputs",
+      "step.seedInputs.seeded>step.onMountedMachine",
+      "step.seedInputs.partial>step.cleanupInputs",
+      "step.seedInputs.failed>end.failed",
+      "step.onMountedMachine.checked>step.cleanupInputs",
+      "step.onMountedMachine.failed>step.cleanupInputs",
+      "step.cleanupInputs.cleaned>end.checked",
+      "step.cleanupInputs.cleanedAfterFailure>end.failed",
+      "step.cleanupInputs.failed>end.failed",
+    ].sort())
     const proofSteps = packageWorkflows.computeMountCheck.graph.steps
     expect(proofSteps.map(step => step.id).sort()).toEqual(["cleanupInputs", "onMountedMachine", "seedInputs"])
     for (const step of proofSteps) {
@@ -97,13 +110,22 @@ describe("the compute check on a compute worker", () => {
     { workflow: "computeMountCheck", step: "onMountedMachine", mounted: true, status: "verified" },
     { workflow: "computeMountCheck", step: "onMountedMachine", mounted: true, status: "refused" },
     { workflow: "computeMountCheck", step: "seedInputs", mounted: true, status: "refused" },
-  ])("$workflow $step with placement $status", async ({ workflow, step, mounted, status }) => {
+    { workflow: "computeMountCheck", step: "cleanupInputs", mounted: true, status: "refused" },
+    { workflow: "computeMountCheck", step: "cleanupInputs", mounted: true, status: "verified", result: "cleanedAfterFailure" },
+    { workflow: "computeMountCheck", step: "cleanupInputs", mounted: true, status: "verified", result: "cleaned" },
+    { workflow: "computeMountCheck", step: "seedInputs", mounted: true, status: "verified", result: "partial" },
+  ])("$workflow $step with placement $status ($result)", async ({ workflow, step, mounted, status, result }) => {
     const site = fakeOrganizationSite()
     const read = spyOn(mountedInputs, "read").mockResolvedValue("jive-compute-check\n")
     const write = spyOn(mountedInputs, "write").mockRejectedValue(Object.assign(new Error(), { code: "EROFS" }))
+    const change = spyOn(mountedInputs, "runScript").mockResolvedValue(result === "partial" ? 42 : 0)
     process.env["JIVE_WORKER_ID"] = "checks/one"
     try {
-      const platform = new FakePlatform([{ run: "run-9", workflow, step, task: { id: "task-9", fields: mounted ? { fixture } : {}, files: [], notes: [] } }])
+      const checked = result === "cleaned"
+      const fields = step === "cleanupInputs" || step === "seedInputs"
+        ? { fixture, requestedBy: "42-1", ...(checked ? { machine: "checks/probe" } : {}) } : mounted ? { fixture } : {}
+      const files = checked ? [{ name: "machine.json", ref: "probe/machine.json" }] : []
+      const platform = new FakePlatform([{ run: "run-9", workflow, step, task: { id: "task-9", fields, files, notes: [] } }])
       platform.placementStatus = status
       // The environment the platform gives a machine for this workflow.
       const environment: ComputeWorkerEnvironment = {
@@ -130,10 +152,16 @@ describe("the compute check on a compute worker", () => {
       expect(platform.placementCalls).toEqual(mounted ?
         [{ run: "run-9", resource: "machines", module: "workers", function: "getPlacement", args: {} }] : [])
       if (status === "refused") {
+        expect(change).not.toHaveBeenCalled()
         expect(platform.completions).toEqual([])
         expect(read).not.toHaveBeenCalled()
         expect(write).not.toHaveBeenCalled()
         expect(site.kept.size).toBe(0)
+        return
+      }
+      if (result) {
+        expect(change).toHaveBeenCalledTimes(1)
+        expect(platform.completions).toMatchObject([{ endState: result }])
         return
       }
       expect(platform.completions).toEqual([
@@ -153,6 +181,42 @@ describe("the compute check on a compute worker", () => {
     } finally {
       delete process.env["JIVE_WORKER_ID"]
       site.stop()
+    }
+  })
+})
+
+describe("fixture ownership", () => {
+  test.each([
+    { name: "owned partial seed", clean: true },
+    { name: "other job", clean: false },
+    { name: "missing owner", clean: false },
+    { name: "symlink owner", clean: false },
+    { name: "extra entry", clean: false },
+  ])("cleanup of $name", async ({ name, clean }) => {
+    const root = await mkdtemp(tmpdir() + "/compute-check-")
+    const directory = root + "/" + fixture
+    const job = "42-1"
+    // Run the actual scripts against an isolated directory. Fail the second printf after opening known.txt.
+    const failWrite = 'printf() { if [ "$#" = 1 ]; then return 1; fi; command printf "$@"; }\n'
+    spyOn(mountedInputs, "runScript").mockImplementation(({ script, fixture, job }) =>
+      Bun.spawn(["sh", "-ec", failWrite + script, "sh", root, fixture, job]).exited)
+    try {
+      const seed = Effect.gen(() => changeFixture({ fixture, job, operation: "seed" }))
+      expect(await Effect.runPromise(seed)).toBe("partial")
+      expect(Exit.isFailure(await Effect.runPromiseExit(seed))).toBe(true)
+      const owner = directory + "/owner"
+      if (name === "other job") await Bun.write(owner, fixture + ":43-1\n")
+      if (name === "missing owner" || name === "symlink owner") await rm(owner)
+      if (name === "symlink owner") {
+        await Bun.write(root + "/outside", fixture + ":" + job + "\n")
+        await symlink(root + "/outside", owner)
+      }
+      if (name === "extra entry") await Bun.write(directory + "/.foreign", "foreign")
+      const result = await Effect.runPromiseExit(Effect.gen(() => changeFixture({ fixture, job, operation: "cleanup" })))
+      expect(Exit.isSuccess(result)).toBe(clean)
+      expect(await Bun.file(directory + "/known.txt").exists()).toBe(!clean)
+    } finally {
+      await rm(root, { recursive: true, force: true })
     }
   })
 })

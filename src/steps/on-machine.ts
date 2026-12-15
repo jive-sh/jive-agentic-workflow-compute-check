@@ -46,26 +46,28 @@ const writableProofMachine = { ...machine, filesystems: [{ filesystem: "inputs",
 const fixtureAccess = { resources: ["machines", "inputs"], services: [Resources.Resources] } as const
 
 export const seedInputs = Workflow.stepsOf(computeMountCheckTask).code({
-  endStates: ["seeded", "failed"],
+  endStates: ["seeded", "partial", "failed"],
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: writableProofMachine,
   access: fixtureAccess,
   run: function* ({ fields }) {
     yield* requirePlacement()
-    yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "seed" })
-    return { endState: "seeded" }
+    const result = yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "seed" })
+    return { endState: result === "partial" ? "partial" : "seeded" }
   },
 })
 
 export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
-  endStates: ["cleaned", "failed"],
+  endStates: ["cleaned", "cleanedAfterFailure", "failed"],
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: writableProofMachine,
   access: fixtureAccess,
-  run: function* ({ fields }) {
+  run: function* ({ fields, files }) {
     yield* requirePlacement()
     yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "cleanup" })
-    return { endState: "cleaned" }
+    // Only a completed mounted check writes both results to the task.
+    const checked = fields.machine && files.some(file => file.name === "machine.json")
+    return { endState: checked ? "cleaned" : "cleanedAfterFailure" }
   },
 })
 

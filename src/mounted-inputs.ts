@@ -7,6 +7,8 @@ const readOnlyError = Schema.is(Schema.Struct({ code: Schema.Literal("EROFS") })
 
 // The workflow is also imported in Convex, so defer all Bun calls until the worker runs.
 export const mountedInputs = {
+  runScript: ({ script, fixture, job }: { script: string; fixture: string; job: string }) =>
+    Bun.spawn(["sh", "-ec", script, "sh", mountPath, fixture, job]).exited,
   read: (input: string) => Bun.file(input).text(),
   write: (probe: string) => Bun.write(probe, "probe", { createPath: false }),
 }
@@ -24,23 +26,36 @@ export function* verifyMount(fixture: string) {
   return { input, contents, write: attempt.failure.code } as const
 }
 
+// Only a failed write after the exclusive mkdir and complete owner marker is recoverable.
+const partialSeed = 42
 const seedScript = `cd "$1"
 set -C
 mkdir "$2"
 cd "$2"
 printf "%s:%s\\n" "$2" "$3" > owner
-printf "jive-compute-check\\n" > known.txt`
+printf "jive-compute-check\\n" > known.txt || exit ${partialSeed}`
 
 const cleanupScript = `cd "$1"
 test ! -L "$2"
 test -d "$2"
 cd "$2"
+test -r .
 test ! -L owner
-test "$(cat owner)" = "$2:$3"
+test -f owner
+printf "%s:%s\\n" "$2" "$3" | cmp -s - owner
+for entry in * .[!.]* ..?*; do
+  test ! -L "$entry"
+  test -e "$entry" || continue
+  case "$entry" in
+    owner|known.txt|write-probe) test -f "$entry" ;;
+    *) exit 1 ;;
+  esac
+done
 rm -f known.txt write-probe owner
 cd ..
 rmdir "$2"
-test ! -e "$2"`
+test ! -e "$2"
+test ! -L "$2"`
 
 /** Prepare or clean only this request's directory on its already verified mount. */
 export function* changeFixture({ fixture, job, operation }: {
@@ -51,9 +66,10 @@ export function* changeFixture({ fixture, job, operation }: {
   if (!isFixture(fixture) || !job || !/^[0-9]+-[0-9]+$/.test(job)) {
     return yield* Effect.fail(new Error("Invalid fixture owner"))
   }
-  yield* Effect.tryPromise(async () => {
-    const process = Bun.spawn(["sh", "-ec", operation === "seed" ? seedScript : cleanupScript, "sh", mountPath, fixture, job])
-    const status = await process.exited
-    if (status !== 0) throw new Error(`Fixture ${operation} exited with status ${status}`)
-  })
+  const status = yield* Effect.tryPromise(() => mountedInputs.runScript({
+    script: operation === "seed" ? seedScript : cleanupScript, fixture, job,
+  }))
+  if (operation === "seed" && status === partialSeed) return "partial"
+  if (status !== 0) return yield* Effect.fail(new Error(`Fixture ${operation} exited with status ${status}`))
+  return "done"
 }
