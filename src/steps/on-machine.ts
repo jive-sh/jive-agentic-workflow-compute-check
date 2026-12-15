@@ -1,42 +1,71 @@
-import { FileStore, Workflow } from "@jive-sh/workflow-platform"
+import { FileStore, machineCommand, Workflow } from "@jive-sh/workflow-platform"
 import { Effect } from "effect"
-import { computeCheckTask } from "../task"
+import manifest from "../../package.json"
+import { verifyMount, mountPath } from "../mounted-inputs"
+import { computeCheckTask, computeMountCheckTask } from "../task"
 
-const step = Workflow.stepsOf(computeCheckTask)
+/** The same command runs from the source tree and the published workflow package. */
+const machine = {
+  most: 1,
+  image: "oven/bun:1",
+  command: machineCommand([
+    "@jive-sh/workflow-platform@2.3.0",
+    "convex@1.51.0",
+    "effect@4.1.7",
+    `${manifest.name}@${manifest.version}`,
+  ]),
+  cpus: 1,
+  memoryGib: 1,
+  timeoutSeconds: 600,
+  network: { kind: "internet" },
+  filesystems: [],
+} as const
 
-/**
- * ON MACHINE: runs on a machine the organization's launcher starts. It describes the machine (its worker id, CPUs,
- * memory and Bun version), writes that description through the organization's file store and reads it back, keeps it
- * as the task's `machine.json`, and ends `checked`.
- */
-export const onMachine = step.code({
+export const onMachine = Workflow.stepsOf(computeCheckTask).code({
   endStates: ["checked"],
+  machine,
   access: { resources: ["machines"], services: [FileStore.FileStore] },
   run: function* () {
-    // Only globals: Convex bundles this definition for its own runtime, which has no node:os.
-    const startedAt = Date.now()
-    const store = yield* FileStore.FileStore
-    const memInfo = yield* Effect.promise(() => (typeof Bun === "undefined" ? Promise.resolve("") : Bun.file("/proc/meminfo").text().catch(() => "")))
-    const memoryKib = Number(/^MemTotal:\s+(\d+) kB/m.exec(memInfo)?.[1] ?? "0")
-    const report = {
-      worker: process.env["JIVE_WORKER_ID"] ?? "unknown",
-      cpus: navigator.hardwareConcurrency,
-      memoryMib: Math.round(memoryKib / 1024),
-      bun: typeof Bun === "undefined" ? "none" : Bun.version,
-      startedAt,
-      checkedAt: Date.now(),
-    }
-    const bytes = new TextEncoder().encode(JSON.stringify(report))
-    const probe = yield* store.write({ name: "probe.json", bytes })
-    const read = yield* store.read(probe)
-    if (new TextDecoder().decode(read) !== new TextDecoder().decode(bytes)) {
-      return yield* Effect.fail(new Error("a file read back from the organization differs from what was written"))
-    }
-    return {
-      endState: "checked" as const,
-      fields: { machine: report.worker },
-      files: [{ name: "machine.json", bytes }],
-      note: `ran on ${report.worker}: ${report.cpus} CPUs, ${report.memoryMib} MiB, Bun ${report.bun}; a file written to the organization was read back`,
-    }
+    return yield* reportMachine()
   },
 })
+
+export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
+  endStates: ["checked", "failed"],
+  retries: { limit: 1, delayMs: 0, giveUp: "failed" },
+  machine: { ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: true }] },
+  access: { resources: ["machines", "inputs"], services: [FileStore.FileStore] },
+  run: function* (task) {
+    const mount = yield* verifyMount(task.fields.fixture)
+    return yield* reportMachine(mount)
+  },
+})
+
+function* reportMachine(mount?: { input: string; contents: string; write: "EROFS" }) {
+  // Only globals: Convex bundles this definition for its own runtime, which has no node:os.
+  const startedAt = Date.now()
+  const store = yield* FileStore.FileStore
+  const memInfo = yield* Effect.promise(() => (typeof Bun === "undefined" ? Promise.resolve("") : Bun.file("/proc/meminfo").text().catch(() => "")))
+  const memoryKib = Number(/^MemTotal:\s+(\d+) kB/m.exec(memInfo)?.[1] ?? "0")
+  const report = {
+    worker: process.env["JIVE_WORKER_ID"] ?? "unknown",
+    ...(mount ? { mount } : {}),
+    cpus: navigator.hardwareConcurrency,
+    memoryMib: Math.round(memoryKib / 1024),
+    bun: typeof Bun === "undefined" ? "none" : Bun.version,
+    startedAt,
+    checkedAt: Date.now(),
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify(report))
+  const probe = yield* store.write({ name: "probe.json", bytes })
+  const read = yield* store.read(probe)
+  if (new TextDecoder().decode(read) !== new TextDecoder().decode(bytes)) {
+    return yield* Effect.fail(new Error("a file read back from the organization differs from what was written"))
+  }
+  return {
+    endState: "checked" as const,
+    fields: { machine: report.worker },
+    files: [{ name: "machine.json", bytes }],
+    note: `ran on ${report.worker}: ${report.cpus} CPUs, ${report.memoryMib} MiB, Bun ${report.bun}${mount ? " with a verified input and a refused write (EROFS)" : ""}. The organization returned the same file.`,
+  }
+}

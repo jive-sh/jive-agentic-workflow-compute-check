@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The compute check: a request starts a task, its one step On machine runs on a machine the organization's launcher
+<!-- The compute check: a request starts a task, its one step On machine runs on a machine the workflow platform
      starts for the workflow's compute worker resource, and the task ends checked. jive:kind and jive:export bind each
      element to the value src/index.ts exports. -->
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
