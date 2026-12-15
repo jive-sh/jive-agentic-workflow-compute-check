@@ -13,7 +13,7 @@ describe("the compute check's graph", () => {
     // An organization binds the resource `machines` of the workflow `computeCheck` to a compute connection, and its
     // tasks sit at `onMachine` or ended `checked`: renaming any of these strands them.
     const normal = packageWorkflows.computeCheck.graph
-    expect(normal.resources).toEqual({ machines: { provider: "compute", type: "worker" } })
+    expect(normal.resources).toEqual({ machines: { provider: "compute", type: "worker", permissions: ["run"] } })
     expect(normal).toMatchObject({
       name: "computeCheck", endStates: ["checked"], events: [{ id: "request", kind: "request" }],
       budgets: { agents: 0, cpu: 1 },
@@ -23,7 +23,7 @@ describe("the compute check's graph", () => {
     expect(normal.lines.map((line) => line.id)).toEqual(["event.request>step.onMachine", "step.onMachine.checked>end.checked"])
     expect(packageWorkflows.computeMountCheck.graph).toMatchObject({
       name: "computeMountCheck", endStates: ["checked", "failed"],
-      resources: { machines: { provider: "compute", type: "worker" },
+      resources: { machines: { provider: "compute", type: "worker", permissions: ["run"] },
         inputs: { provider: "compute", type: "filesystem", permissions: ["mount"] } },
       steps: [{ id: "onMountedMachine", retries: { limit: 1, delayMs: 0, giveUp: "failed" },
         access: { services: ["FileStore"], resources: ["machines", "inputs"] },
