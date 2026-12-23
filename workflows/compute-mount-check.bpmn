@@ -49,15 +49,15 @@
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="toSeed" sourceRef="request" targetRef="seedInputs" />
     <bpmn:sequenceFlow id="toSeedResult" sourceRef="seedInputs" targetRef="seedResult" />
-    <bpmn:sequenceFlow id="toOnMachine" name="seeded" sourceRef="seedResult" targetRef="onMountedMachine" />
-    <bpmn:sequenceFlow id="partialSeed" name="partial" sourceRef="seedResult" targetRef="cleanupInputs" />
-    <bpmn:sequenceFlow id="seedFailed" name="failed" sourceRef="seedResult" targetRef="endFailed" />
+    <bpmn:sequenceFlow id="toOnMachine" name="seeded" sourceRef="seedResult" targetRef="onMountedMachine" jive:guard="Fixture ready" />
+    <bpmn:sequenceFlow id="partialSeed" name="partial" sourceRef="seedResult" targetRef="cleanupInputs" jive:guard="Fixture partially written" />
+    <bpmn:sequenceFlow id="seedFailed" name="failed" sourceRef="seedResult" targetRef="endFailed" jive:guard="Setup failed" />
     <bpmn:sequenceFlow id="toResult" sourceRef="onMountedMachine" targetRef="result" />
-    <bpmn:sequenceFlow id="toCleanup" name="checked" sourceRef="result" targetRef="cleanupInputs" />
+    <bpmn:sequenceFlow id="toCleanup" name="checked" sourceRef="result" targetRef="cleanupInputs" jive:guard="Check passed" />
     <bpmn:sequenceFlow id="toCleanupResult" sourceRef="cleanupInputs" targetRef="cleanupResult" />
-    <bpmn:sequenceFlow id="toChecked" name="cleaned" sourceRef="cleanupResult" targetRef="endChecked" />
-    <bpmn:sequenceFlow id="cleanedAfterFailure" name="cleanedAfterFailure" sourceRef="cleanupResult" targetRef="endFailed" />
-    <bpmn:sequenceFlow id="cleanupFailed" name="failed" sourceRef="cleanupResult" targetRef="endFailed" />
-    <bpmn:sequenceFlow id="toFailed" name="failed" sourceRef="result" targetRef="cleanupInputs" />
+    <bpmn:sequenceFlow id="toChecked" name="cleaned" sourceRef="cleanupResult" targetRef="endChecked" jive:guard="Cleaned after success" />
+    <bpmn:sequenceFlow id="cleanedAfterFailure" name="cleanedAfterFailure" sourceRef="cleanupResult" targetRef="endFailed" jive:guard="Cleaned after failure" />
+    <bpmn:sequenceFlow id="cleanupFailed" name="failed" sourceRef="cleanupResult" targetRef="endFailed" jive:guard="Cleanup failed" />
+    <bpmn:sequenceFlow id="toFailed" name="failed" sourceRef="result" targetRef="cleanupInputs" jive:guard="Check failed" />
   </bpmn:process>
 </bpmn:definitions>

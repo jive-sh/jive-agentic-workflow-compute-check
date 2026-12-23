@@ -9,7 +9,7 @@ const machine = {
   most: 1,
   image: "oven/bun:1",
   command: machineCommand([
-    "@jive-sh/workflow-platform@2.3.0",
+    "@jive-sh/workflow-platform@2.7.0",
     "convex@1.51.0",
     "effect@4.1.7",
     `${manifest.name}@${manifest.version}`,
@@ -22,6 +22,10 @@ const machine = {
 } as const
 
 export const onMachine = Workflow.stepsOf(computeCheckTask).code({
+  activity: {
+    title: "Check the organization file store",
+    description: "Write a worker report, read it back and compare the bytes before saving machine.json.",
+  },
   endStates: ["checked"],
   machine,
   access: { resources: ["machines"], services: [FileStore.FileStore] },
@@ -30,7 +34,15 @@ export const onMachine = Workflow.stepsOf(computeCheckTask).code({
   },
 })
 
+const placement = { resource: "machines", module: "workers", function: "getPlacement" } as const
+const placementEffects = [{ op: "action", resource: placement.resource, name: placement.function }] as const
+
 export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
+  activity: {
+    title: "Verify the read-only mount",
+    description: "Check worker placement, read the expected file and confirm that a write fails with EROFS. Verify the report in the organization file store.",
+    effects: placementEffects,
+  },
   endStates: ["checked", "failed"],
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: { ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: true }] },
@@ -46,6 +58,11 @@ const writableProofMachine = { ...machine, filesystems: [{ filesystem: "inputs",
 const fixtureAccess = { resources: ["machines", "inputs"], services: [Resources.Resources] } as const
 
 export const seedInputs = Workflow.stepsOf(computeMountCheckTask).code({
+  activity: {
+    title: "Prepare the test file",
+    description: "Check worker placement, create a directory for this request and write its owner marker and known.txt.",
+    effects: placementEffects,
+  },
   endStates: ["seeded", "partial", "failed"],
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: writableProofMachine,
@@ -58,6 +75,11 @@ export const seedInputs = Workflow.stepsOf(computeMountCheckTask).code({
 })
 
 export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
+  activity: {
+    title: "Remove the test directory",
+    description: "Check worker placement and ownership before removing the test files. Report success only if the task has a worker ID and machine.json.",
+    effects: placementEffects,
+  },
   endStates: ["cleaned", "cleanedAfterFailure", "failed"],
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: writableProofMachine,
@@ -74,9 +96,7 @@ export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
 /** This call belongs to the active run. The server reads and saves placement while its caller waits. */
 function* requirePlacement() {
   const resources = yield* Resources.Resources
-  const receipt = yield* Effect.gen(() => resources.call({
-    resource: "machines", module: "workers", function: "getPlacement",
-  })).pipe(Effect.timeout("30 seconds"))
+  const receipt = yield* Effect.gen(() => resources.call(placement)).pipe(Effect.timeout("30 seconds"))
   if (typeof receipt !== "object" || receipt === null || !("status" in receipt) || receipt.status !== "verified") {
     return yield* Effect.fail(new Error("The organization did not verify the live machine placement"))
   }

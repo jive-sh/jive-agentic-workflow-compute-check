@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { activityOfGraph } from "@jive-sh/workflow-platform"
 import { type ComputeWorkerEnvironment, type IWorkflowPlatformClient, runComputeWorker, type TakenStep, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/index.ts"
 import { Effect, Exit, Option, pipe } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { mkdtemp, rm, symlink } from "node:fs/promises"
 import { tmpdir } from "node:os"
+import manifest from "../package.json"
 import { changeFixture, mountedInputs, verifyMount } from "./mounted-inputs"
 import * as packageWorkflows from "./generated/workflows"
 
@@ -11,6 +13,34 @@ afterEach(() => mock.restore())
 const fixture = "proof-0123456789abcdef0123456789abcdef"
 
 describe("the compute check's graph", () => {
+  test("shows the requested checks as code and identifies the worker placement calls", () => {
+    const normal = activityOfGraph(packageWorkflows.computeCheck.graph)
+    const proof = activityOfGraph(packageWorkflows.computeMountCheck.graph)
+    expect(normal.title).toBe("Compute check")
+    expect(proof.title).toBe("Compute mount check")
+    for (const workflow of [normal, proof]) {
+      expect(workflow.inputs).toEqual([{ id: "request", name: "enqueue" }])
+      for (const step of workflow.steps) {
+        expect(step.kind).toBe("code")
+        expect(step.description).toMatch(/\S/)
+      }
+    }
+    expect(normal.steps).toMatchObject([{ id: "onMachine", title: "Check the organization file store" }])
+    expect(normal.steps[0]?.effects).toBeUndefined()
+    for (const step of proof.steps) {
+      expect(step.effects).toEqual([{ op: "action", resource: "machines", name: "getPlacement" }])
+    }
+  })
+
+  test("pins every worker to the platform version used to compile the checks", () => {
+    const platform = `@jive-sh/workflow-platform@${manifest.devDependencies["@jive-sh/workflow-platform"]}`
+    for (const workflow of packageWorkflows.workflows) {
+      for (const step of workflow.graph.steps) {
+        expect(step.machine?.command.join(" ")).toContain(` ${platform} `)
+      }
+    }
+  })
+
   test("keeps the names an organization's tasks, history and resource binding are stored under", () => {
     // An organization binds the resource `machines` of the workflow `computeCheck` to a compute connection, and its
     // tasks sit at `onMachine` or ended `checked`: renaming any of these strands them.
@@ -28,18 +58,21 @@ describe("the compute check's graph", () => {
       resources: { machines: { provider: "compute", type: "worker", permissions: ["run"] },
         inputs: { provider: "compute", type: "filesystem", permissions: ["mount"] } },
     })
-    expect(packageWorkflows.computeMountCheck.graph.lines.map(line => line.id).sort()).toEqual([
-      "event.request>step.seedInputs",
-      "step.seedInputs.seeded>step.onMountedMachine",
-      "step.seedInputs.partial>step.cleanupInputs",
-      "step.seedInputs.failed>end.failed",
-      "step.onMountedMachine.checked>step.cleanupInputs",
-      "step.onMountedMachine.failed>step.cleanupInputs",
-      "step.cleanupInputs.cleaned>end.checked",
-      "step.cleanupInputs.cleanedAfterFailure>end.failed",
-      "step.cleanupInputs.failed>end.failed",
-    ].sort())
-    const proofSteps = packageWorkflows.computeMountCheck.graph.steps
+    const guards = {
+      "event.request>step.seedInputs": undefined,
+      "step.seedInputs.seeded>step.onMountedMachine": "Fixture ready",
+      "step.seedInputs.partial>step.cleanupInputs": "Fixture partially written",
+      "step.seedInputs.failed>end.failed": "Setup failed",
+      "step.onMountedMachine.checked>step.cleanupInputs": "Check passed",
+      "step.onMountedMachine.failed>step.cleanupInputs": "Check failed",
+      "step.cleanupInputs.cleaned>end.checked": "Cleaned after success",
+      "step.cleanupInputs.cleanedAfterFailure>end.failed": "Cleaned after failure",
+      "step.cleanupInputs.failed>end.failed": "Cleanup failed",
+    }
+    const proof = packageWorkflows.computeMountCheck.graph
+    expect(proof.lines.map(line => line.id).sort()).toEqual(Object.keys(guards).sort())
+    expect(Object.fromEntries(activityOfGraph(proof).edges.map(edge => [edge.id, edge.guard]))).toStrictEqual(guards)
+    const proofSteps = proof.steps
     expect(proofSteps.map(step => step.id).sort()).toEqual(["cleanupInputs", "onMountedMachine", "seedInputs"])
     for (const step of proofSteps) {
       expect(step.access?.resources).toEqual(["machines", "inputs"])
