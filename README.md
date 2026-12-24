@@ -41,5 +41,18 @@ the worker ID, CPU count, memory, Bun version and timing.
    and waits for the proof workers to stop. A failed reserved-share proof with unfinished cleanup
    must be reconciled before the next proof.
 
-The package's GitHub pipeline compiles both BPMN files and checks both definitions and worker paths.
-The organization runs the separate, opt-in cloud acceptance fixture.
+## Read the queues
+
+The [file store check](workflows/compute-check.bpmn) starts at **File store check requested**.
+The [mount check](workflows/compute-mount-check.bpmn) starts at **Mount check requested**.
+Both still accept the `request` event. All four steps run code and need no model group.
+
+Each step declares its possible outcomes in [`endStates`](src/steps/on-machine.ts). The compiler uses
+the BPMN start event's name as the input title and applies each `jive:guard` with
+`Workflow.withOutcomeLabels`. For example, `computeMountCheck › seedInputs` returns `partial` if writing
+the test file fails after the worker records ownership. Its **Fixture partially written** queue leads
+to `computeMountCheck › cleanupInputs`, which removes the owned directory.
+
+The [package tests](src/compute-check.test.ts) compare both generated graphs with the routes and
+permissions from version 0.4.0. GitHub CI uses a fake organization and local fixtures for the worker
+checks. Only the organization's separate, opt-in acceptance run starts cloud workers.

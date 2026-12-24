@@ -4,7 +4,7 @@
                   id="computeMountCheckDefinitions" targetNamespace="https://jive.sh/workflows">
   <bpmn:signal id="requestSignal" name="a request" />
   <bpmn:process id="computeMountCheck" name="Compute mount check" isExecutable="true" jive:export="computeMountCheck" jive:module="./src/compute-check.ts">
-    <bpmn:startEvent id="request" name="a request" jive:kind="request">
+    <bpmn:startEvent id="request" name="Mount check requested" jive:kind="request">
       <bpmn:outgoing>toSeed</bpmn:outgoing>
       <bpmn:signalEventDefinition signalRef="requestSignal" />
     </bpmn:startEvent>

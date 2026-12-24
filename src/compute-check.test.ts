@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { activityOfGraph } from "@jive-sh/workflow-platform"
+import { activityOfGraph, problemsOf } from "@jive-sh/workflow-platform"
 import { type ComputeWorkerEnvironment, type IWorkflowPlatformClient, runComputeWorker, type TakenStep, WorkflowPlatformClient } from "@jive-sh/workflow-platform/worker/index.ts"
 import { Effect, Exit, Option, pipe } from "effect"
 import { FetchHttpClient } from "effect/http"
@@ -13,6 +13,49 @@ afterEach(() => mock.restore())
 const fixture = "proof-0123456789abcdef0123456789abcdef"
 
 describe("the compute check's graph", () => {
+  test.each([
+    {
+      name: "computeCheck",
+      workflow: packageWorkflows.computeCheck,
+      queues: {
+        "event.request>step.onMachine": "File store check requested",
+        "step.onMachine.checked>end.checked": "Report verified",
+      },
+    },
+    {
+      name: "computeMountCheck",
+      workflow: packageWorkflows.computeMountCheck,
+      queues: {
+        "event.request>step.seedInputs": "Mount check requested",
+        "step.seedInputs.seeded>step.onMountedMachine": "Fixture ready",
+        "step.seedInputs.partial>step.cleanupInputs": "Fixture partially written",
+        "step.seedInputs.failed>end.failed": "Setup failed",
+        "step.onMountedMachine.checked>step.cleanupInputs": "Check passed",
+        "step.onMountedMachine.failed>step.cleanupInputs": "Check failed",
+        "step.cleanupInputs.cleaned>end.checked": "Cleaned after success",
+        "step.cleanupInputs.cleanedAfterFailure>end.failed": "Cleaned after failure",
+        "step.cleanupInputs.failed>end.failed": "Cleanup failed",
+      },
+    },
+  ])("$name keeps the 0.4.0 routes and names each input and outcome queue", ({ name, workflow, queues }) => {
+    const { graph, runnableSteps } = workflow
+    expect(graph.name).toBe(name)
+    expect(problemsOf(graph)).toEqual([])
+    expect(graph.events).toEqual([{ id: "request", kind: "request" }])
+    expect(graph.modelGroups).toBeUndefined()
+    for (const step of graph.steps) {
+      expect(step.kind).toBe("code")
+      expect(step.modelGroup).toBeUndefined()
+      expect(step.endStates.length).toBeGreaterThan(0)
+      expect(runnableSteps[step.id]?.endStates).toEqual(step.endStates)
+    }
+    for (const { from, guard } of graph.lines) {
+      if ("step" in from) expect(runnableSteps[from.step]?.outcomeLabels?.get(from.endState)).toBe(guard)
+    }
+    expect(Object.fromEntries(graph.lines.map(line => [line.id, line.guard]))).toStrictEqual(queues)
+    expect(Object.fromEntries(activityOfGraph(graph).edges.map(edge => [edge.id, edge.guard]))).toStrictEqual(queues)
+  })
+
   test("shows the requested checks as code and identifies the worker placement calls", () => {
     const normal = activityOfGraph(packageWorkflows.computeCheck.graph)
     const proof = activityOfGraph(packageWorkflows.computeMountCheck.graph)
@@ -32,11 +75,16 @@ describe("the compute check's graph", () => {
     }
   })
 
-  test("pins every worker to the platform version used to compile the checks", () => {
+  test("keeps each worker on the compiled platform and workflow versions with the same machine limits", () => {
     const platform = `@jive-sh/workflow-platform@${manifest.devDependencies["@jive-sh/workflow-platform"]}`
     for (const workflow of packageWorkflows.workflows) {
       for (const step of workflow.graph.steps) {
-        expect(step.machine?.command.join(" ")).toContain(` ${platform} `)
+        expect(step.machine).toMatchObject({
+          most: 1, image: "oven/bun:1", cpus: 1, memoryGib: 1, timeoutSeconds: 600, network: { kind: "internet" },
+        })
+        const command = step.machine?.command.join(" ")
+        expect(command).toContain(` ${platform} `)
+        expect(command).toContain(` ${manifest.name}@${manifest.version} `)
       }
     }
   })
@@ -46,39 +94,29 @@ describe("the compute check's graph", () => {
     // tasks sit at `onMachine` or ended `checked`: renaming any of these strands them.
     const normal = packageWorkflows.computeCheck.graph
     expect(normal.resources).toEqual({ machines: { provider: "compute", type: "worker", permissions: ["run"] } })
-    expect(normal).toMatchObject({
-      name: "computeCheck", endStates: ["checked"], events: [{ id: "request", kind: "request" }],
-      budgets: { agents: 0, cpu: 1 },
-      steps: [{ id: "onMachine", access: { services: ["FileStore"], resources: ["machines"] },
-        machine: { most: 1, cpus: 1, memoryGib: 1, timeoutSeconds: 600, filesystems: [] } }],
-    })
-    expect(normal.lines.map((line) => line.id)).toEqual(["event.request>step.onMachine", "step.onMachine.checked>end.checked"])
-    expect(packageWorkflows.computeMountCheck.graph).toMatchObject({
-      name: "computeMountCheck", endStates: ["checked", "failed"],
-      resources: { machines: { provider: "compute", type: "worker", permissions: ["run"] },
-        inputs: { provider: "compute", type: "filesystem", permissions: ["mount"] } },
-    })
-    const guards = {
-      "event.request>step.seedInputs": undefined,
-      "step.seedInputs.seeded>step.onMountedMachine": "Fixture ready",
-      "step.seedInputs.partial>step.cleanupInputs": "Fixture partially written",
-      "step.seedInputs.failed>end.failed": "Setup failed",
-      "step.onMountedMachine.checked>step.cleanupInputs": "Check passed",
-      "step.onMountedMachine.failed>step.cleanupInputs": "Check failed",
-      "step.cleanupInputs.cleaned>end.checked": "Cleaned after success",
-      "step.cleanupInputs.cleanedAfterFailure>end.failed": "Cleaned after failure",
-      "step.cleanupInputs.failed>end.failed": "Cleanup failed",
-    }
+    expect(normal.endStates).toEqual(["checked"])
+    expect(normal.budgets).toEqual({ agents: 0, cpu: 1 })
+    expect(normal.steps.map(step => step.id)).toEqual(["onMachine"])
+    expect(normal.steps[0]?.access).toEqual({ services: ["FileStore"], resources: ["machines"] })
+    expect(normal.steps[0]?.machine?.filesystems).toEqual([])
     const proof = packageWorkflows.computeMountCheck.graph
-    expect(proof.lines.map(line => line.id).sort()).toEqual(Object.keys(guards).sort())
-    expect(Object.fromEntries(activityOfGraph(proof).edges.map(edge => [edge.id, edge.guard]))).toStrictEqual(guards)
+    expect(proof.endStates).toEqual(["checked", "failed"])
+    expect(proof.budgets).toEqual({ agents: 0, cpu: 1 })
+    expect(proof.resources).toEqual({
+      machines: { provider: "compute", type: "worker", permissions: ["run"] },
+      inputs: { provider: "compute", type: "filesystem", permissions: ["mount"] },
+    })
     const proofSteps = proof.steps
     expect(proofSteps.map(step => step.id).sort()).toEqual(["cleanupInputs", "onMountedMachine", "seedInputs"])
     for (const step of proofSteps) {
-      expect(step.access?.resources).toEqual(["machines", "inputs"])
-      expect(step.access?.services).toContain("Resources")
-      expect(step.machine).toMatchObject({ most: 1, cpus: 1, memoryGib: 1, timeoutSeconds: 600,
-        filesystems: [{ filesystem: "inputs", path: "/mnt/compute-check", readOnly: step.id === "onMountedMachine" }] })
+      expect(step.access).toEqual({
+        resources: ["machines", "inputs"],
+        services: step.id === "onMountedMachine" ? ["FileStore", "Resources"] : ["Resources"],
+      })
+      expect(step.retries).toEqual({ limit: 1, delayMs: 0, giveUp: "failed" })
+      expect(step.machine?.filesystems).toEqual([
+        { filesystem: "inputs", path: "/mnt/compute-check", readOnly: step.id === "onMountedMachine" },
+      ])
     }
   })
 })
@@ -146,6 +184,7 @@ describe("the compute check on a compute worker", () => {
     { workflow: "computeMountCheck", step: "cleanupInputs", mounted: true, status: "refused" },
     { workflow: "computeMountCheck", step: "cleanupInputs", mounted: true, status: "verified", result: "cleanedAfterFailure" },
     { workflow: "computeMountCheck", step: "cleanupInputs", mounted: true, status: "verified", result: "cleaned" },
+    { workflow: "computeMountCheck", step: "seedInputs", mounted: true, status: "verified", result: "seeded" },
     { workflow: "computeMountCheck", step: "seedInputs", mounted: true, status: "verified", result: "partial" },
   ])("$workflow $step with placement $status ($result)", async ({ workflow, step, mounted, status, result }) => {
     const site = fakeOrganizationSite()

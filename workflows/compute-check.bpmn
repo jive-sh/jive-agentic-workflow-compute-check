@@ -7,7 +7,7 @@
                   id="computeCheckDefinitions" targetNamespace="https://jive.sh/workflows">
   <bpmn:signal id="requestSignal" name="a request" />
   <bpmn:process id="computeCheck" name="Compute check" isExecutable="true" jive:export="computeCheck" jive:module="./src/compute-check.ts">
-    <bpmn:startEvent id="request" name="a request" jive:kind="request">
+    <bpmn:startEvent id="request" name="File store check requested" jive:kind="request">
       <bpmn:outgoing>toOnMachine</bpmn:outgoing>
       <bpmn:signalEventDefinition signalRef="requestSignal" />
     </bpmn:startEvent>
@@ -19,6 +19,6 @@
       <bpmn:incoming>toChecked</bpmn:incoming>
     </bpmn:endEvent>
     <bpmn:sequenceFlow id="toOnMachine" sourceRef="request" targetRef="onMachine" />
-    <bpmn:sequenceFlow id="toChecked" sourceRef="onMachine" targetRef="endChecked" />
+    <bpmn:sequenceFlow id="toChecked" sourceRef="onMachine" targetRef="endChecked" jive:guard="Report verified" />
   </bpmn:process>
 </bpmn:definitions>

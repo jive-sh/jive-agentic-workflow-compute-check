@@ -9,7 +9,7 @@ const machine = {
   most: 1,
   image: "oven/bun:1",
   command: machineCommand([
-    "@jive-sh/workflow-platform@2.7.0",
+    "@jive-sh/workflow-platform@4.0.0",
     "convex@1.51.0",
     "effect@4.1.7",
     `${manifest.name}@${manifest.version}`,
@@ -26,7 +26,7 @@ export const onMachine = Workflow.stepsOf(computeCheckTask).code({
     title: "Check the organization file store",
     description: "Write a worker report, read it back and compare the bytes before saving machine.json.",
   },
-  endStates: ["checked"],
+  endStates: ["checked"] as const,
   machine,
   access: { resources: ["machines"], services: [FileStore.FileStore] },
   run: function* () {
@@ -43,7 +43,7 @@ export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
     description: "Check worker placement, read the expected file and confirm that a write fails with EROFS. Verify the report in the organization file store.",
     effects: placementEffects,
   },
-  endStates: ["checked", "failed"],
+  endStates: ["checked", "failed"] as const,
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: { ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: true }] },
   access: { resources: ["machines", "inputs"], services: [FileStore.FileStore, Resources.Resources] },
@@ -63,14 +63,14 @@ export const seedInputs = Workflow.stepsOf(computeMountCheckTask).code({
     description: "Check worker placement, create a directory for this request and write its owner marker and known.txt.",
     effects: placementEffects,
   },
-  endStates: ["seeded", "partial", "failed"],
+  endStates: ["seeded", "partial", "failed"] as const,
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: writableProofMachine,
   access: fixtureAccess,
   run: function* ({ fields }) {
     yield* requirePlacement()
     const result = yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "seed" })
-    return { endState: result === "partial" ? "partial" : "seeded" }
+    return { endState: result === "partial" ? "partial" : "seeded" } as const
   },
 })
 
@@ -80,7 +80,7 @@ export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
     description: "Check worker placement and ownership before removing the test files. Report success only if the task has a worker ID and machine.json.",
     effects: placementEffects,
   },
-  endStates: ["cleaned", "cleanedAfterFailure", "failed"],
+  endStates: ["cleaned", "cleanedAfterFailure", "failed"] as const,
   retries: { limit: 1, delayMs: 0, giveUp: "failed" },
   machine: writableProofMachine,
   access: fixtureAccess,
@@ -89,7 +89,7 @@ export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
     yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "cleanup" })
     // Only a completed mounted check writes both results to the task.
     const checked = fields.machine && files.some(file => file.name === "machine.json")
-    return { endState: checked ? "cleaned" : "cleanedAfterFailure" }
+    return { endState: checked ? "cleaned" : "cleanedAfterFailure" } as const
   },
 })
 
