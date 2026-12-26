@@ -1,7 +1,7 @@
-import type { ResourceDeclaration } from "@jive-sh/workflow-platform"
-import { computeCheckTask, computeMountCheckTask } from "./task"
+import type { ResourceDeclaration } from "@jive-sh/workflow-platform";
+import { computeCheckTask, computeMountCheckTask } from "./task";
 
-const machines = { provider: "compute", type: "worker", permissions: ["run"] } satisfies ResourceDeclaration
+const machines = { provider: "compute", type: "worker", permissions: ["run"] } satisfies ResourceDeclaration;
 
 /**
  * The workflow's settings; its flow is workflows/compute-check.bpmn. It uses no agent and one machine at a time, and
@@ -12,7 +12,7 @@ export const computeCheck = {
   endStates: ["checked"],
   budgets: { agents: 0, cpu: 1 },
   resources: { machines },
-} as const
+} as const;
 
 /** The proof has a separate queue and holder. Only the proof needs a temporary inputs binding. */
 export const computeMountCheck = {
@@ -23,4 +23,4 @@ export const computeMountCheck = {
     machines,
     inputs: { provider: "compute", type: "filesystem", permissions: ["mount"] } satisfies ResourceDeclaration,
   },
-} as const
+} as const;
