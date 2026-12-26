@@ -8,7 +8,7 @@ import { computeCheckTask, computeMountCheckTask } from "../task";
 const machine = {
   most: 1,
   image: "oven/bun:1",
-  command: machineCommand(["@jive-sh/workflow-platform@4.0.0", "convex@1.51.0", "effect@4.1.7", `${manifest.name}@${manifest.version}`]),
+  command: machineCommand(["@jive-sh/workflow-platform@5.0.0", "convex@1.51.0", "effect@4.1.7", `${manifest.name}@${manifest.version}`]),
   cpus: 1,
   memoryGib: 1,
   timeoutSeconds: 600,
@@ -17,31 +17,38 @@ const machine = {
 } as const;
 
 export const onMachine = Workflow.stepsOf(computeCheckTask).code({
-  activity: {
+  ...Workflow.STEP_DEFAULTS,
+  maybeActivity: Option.some({
+    ...Workflow.ACTIVITY_DEFAULTS,
     title: "Check the organization file store",
     description: "Write a worker report, read it back and compare the bytes before saving machine.json.",
-  },
-  endStates: ["checked"] as const,
-  machine,
-  access: { resources: ["machines"], services: [FileStore.FileStore] },
+  }),
+  endStates: ["checked"],
+  maybeMachine: Option.some(machine),
+  access: { ...Workflow.NO_ACCESS, resources: ["machines"], services: [FileStore.FileStore] },
   run: function* () {
     return yield* reportMachine(Option.none());
   },
 });
 
-const placement = { resource: "machines", module: "workers", function: "getPlacement" } as const;
+const placement = { resource: "machines", module: "workers", function: "getPlacement", args: {} } as const;
 const placementEffects = [{ op: "action", resource: placement.resource, name: placement.function }] as const;
 
+/** A run of the proof that fails isn't tried again: the task goes on to the cleanup, or ends. */
+const ONCE = { limit: 1, delayMs: 0, giveUp: "failed" } as const;
+
 export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
-  activity: {
+  ...Workflow.STEP_DEFAULTS,
+  maybeActivity: Option.some({
+    ...Workflow.ACTIVITY_DEFAULTS,
     title: "Verify the read-only mount",
     description: "Check worker placement, read the expected file and confirm that a write fails with EROFS. Verify the report in the organization file store.",
     effects: placementEffects,
-  },
-  endStates: ["checked", "failed"] as const,
-  retries: { limit: 1, delayMs: 0, giveUp: "failed" },
-  machine: { ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: true }] },
-  access: { resources: ["machines", "inputs"], services: [FileStore.FileStore, Resources.Resources] },
+  }),
+  endStates: ["checked", "failed"],
+  maybeRetries: Option.some(ONCE),
+  maybeMachine: Option.some({ ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: true }] }),
+  access: { ...Workflow.NO_ACCESS, resources: ["machines", "inputs"], services: [FileStore.FileStore, Resources.Resources] },
   run: function* (task) {
     yield* requirePlacement();
     const mount = yield* verifyMount(task.fields.fixture);
@@ -50,41 +57,45 @@ export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
 });
 
 const writableProofMachine = { ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: false }] } as const;
-const fixtureAccess = { resources: ["machines", "inputs"], services: [Resources.Resources] } as const;
+const fixtureAccess = { ...Workflow.NO_ACCESS, resources: ["machines", "inputs"], services: [Resources.Resources] } as const;
 
 export const seedInputs = Workflow.stepsOf(computeMountCheckTask).code({
-  activity: {
+  ...Workflow.STEP_DEFAULTS,
+  maybeActivity: Option.some({
+    ...Workflow.ACTIVITY_DEFAULTS,
     title: "Prepare the test file",
     description: "Check worker placement, create a directory for this request and write its owner marker and known.txt.",
     effects: placementEffects,
-  },
-  endStates: ["seeded", "partial", "failed"] as const,
-  retries: { limit: 1, delayMs: 0, giveUp: "failed" },
-  machine: writableProofMachine,
+  }),
+  endStates: ["seeded", "partial", "failed"],
+  maybeRetries: Option.some(ONCE),
+  maybeMachine: Option.some(writableProofMachine),
   access: fixtureAccess,
   run: function* ({ fields }) {
     yield* requirePlacement();
     const result = yield* changeFixture({ fixture: fields.fixture, maybeJob: fields.requestedBy, operation: "seed" });
-    return { endState: result === "partial" ? "partial" : "seeded" } as const;
+    return Workflow.outcome(result === "partial" ? "partial" : "seeded");
   },
 });
 
 export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
-  activity: {
+  ...Workflow.STEP_DEFAULTS,
+  maybeActivity: Option.some({
+    ...Workflow.ACTIVITY_DEFAULTS,
     title: "Remove the test directory",
     description: "Check worker placement and ownership before removing the test files. Report success only if the task has a worker ID and machine.json.",
     effects: placementEffects,
-  },
-  endStates: ["cleaned", "cleanedAfterFailure", "failed"] as const,
-  retries: { limit: 1, delayMs: 0, giveUp: "failed" },
-  machine: writableProofMachine,
+  }),
+  endStates: ["cleaned", "cleanedAfterFailure", "failed"],
+  maybeRetries: Option.some(ONCE),
+  maybeMachine: Option.some(writableProofMachine),
   access: fixtureAccess,
   run: function* ({ fields, files }) {
     yield* requirePlacement();
     yield* changeFixture({ fixture: fields.fixture, maybeJob: fields.requestedBy, operation: "cleanup" });
     // Only a completed mounted check writes both results to the task.
     const checked = Option.exists(fields.machine, String.isNonEmpty) && files.some((file) => file.name === "machine.json");
-    return { endState: checked ? "cleaned" : "cleanedAfterFailure" } as const;
+    return Workflow.outcome(checked ? "cleaned" : "cleanedAfterFailure");
   },
 });
 
@@ -132,10 +143,12 @@ function* reportMachine(maybeMount: Option.Option<MountProof>) {
     return yield* Effect.fail(new Error("a file read back from the organization differs from what was written"));
   }
   const machineDescription = `ran on ${report.worker}: ${report.cpus} CPUs, ${report.memoryMib} MiB, Bun ${report.bun}`;
-  return {
-    endState: "checked" as const,
-    fields: { machine: Option.some(report.worker) },
-    files: [{ name: "machine.json", bytes }],
-    note: `${machineDescription}${Option.isSome(maybeMount) ? " with a verified input and a refused write (EROFS)" : ""}. The organization returned the same file.`,
-  };
+  return pipe(
+    Workflow.outcome("checked"),
+    Workflow.withFields({ machine: Option.some(report.worker) }),
+    Workflow.withFiles([{ name: "machine.json", bytes }]),
+    Workflow.withNote(
+      `${machineDescription}${Option.isSome(maybeMount) ? " with a verified input and a refused write (EROFS)" : ""}. The organization returned the same file.`,
+    ),
+  );
 }

@@ -14,9 +14,9 @@ const fields = {
   machine: Schema.OptionFromOptionalKey(Schema.String),
 };
 
-export const computeCheckTask = TaskSchema.make({ fields: Schema.Struct(fields), files: ["machine.json"] });
+export const computeCheckTask = TaskSchema.makeWithFiles({ fields: Schema.Struct(fields), files: ["machine.json"] });
 
-export const computeMountCheckTask = TaskSchema.make({
+export const computeMountCheckTask = TaskSchema.makeWithFiles({
   fields: Schema.Struct({ ...fields, fixture: fixtureDirectory }),
   files: ["machine.json"],
 });

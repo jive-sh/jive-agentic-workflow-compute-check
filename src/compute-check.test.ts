@@ -20,8 +20,7 @@ const fixture = "proof-0123456789abcdef0123456789abcdef";
 /** Every outcome of the steps a worker runs, in order, with the name its step gives the queue it leads to. */
 const outcomesOf = <Fields, Services>(runnableSteps: Readonly<Record<string, RunnableStep<Fields, string, Services>>>) =>
   Object.entries(runnableSteps).flatMap(([step, runnable]) => {
-    const labels = Option.getOrThrow(Option.fromUndefinedOr(runnable.outcomeLabels));
-    return runnable.endStates.map((endState) => ({ step, endState, label: Option.fromUndefinedOr(labels.get(endState)) }));
+    return runnable.endStates.map((endState) => ({ step, endState, label: Option.fromUndefinedOr(runnable.outcomeLabels.get(endState)) }));
   });
 
 describe("the compute check's graph", () => {
@@ -231,7 +230,7 @@ const runStoredStep = async (stored: StoredStep) => {
     JIVE_WORKFLOW: workflow,
     JIVE_WORKFLOW_MODULE: "jive-agentic-workflow-compute-check/workflows",
     JIVE_COMPUTE_RESOURCE: "machines",
-    JIVE_COMPUTE_STEP: step,
+    JIVE_COMPUTE_STEP: Option.some(step),
   };
   try {
     const exit = await Effect.runPromiseExit(
@@ -476,9 +475,10 @@ describe("a mounted input", () => {
     expect(Exit.isFailure(await Effect.runPromiseExit(Effect.gen(() => verifyMount(fixture))))).toBe(true);
   });
 
-  test("rejects a writable mount", async () => {
+  test("rejects a writable mount, and says that it is one", async () => {
     spyOn(mountedInputs, "read").mockResolvedValue("jive-compute-check\n");
     spyOn(mountedInputs, "write").mockResolvedValue(5);
-    expect(Exit.isFailure(await Effect.runPromiseExit(Effect.gen(() => verifyMount(fixture))))).toBe(true);
+    const refusal = await Effect.runPromise(Effect.flip(Effect.gen(() => verifyMount(fixture))));
+    expect(refusal).toEqual(new Error("The read-only mount accepted a write"));
   });
 });
