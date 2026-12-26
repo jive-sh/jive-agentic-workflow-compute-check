@@ -1,7 +1,7 @@
 import { FileStore, machineCommand, Resources, Workflow } from "@jive-sh/workflow-platform"
-import { Effect } from "effect"
+import { Array, type Cause, Effect, Option, pipe, Schema, String } from "effect"
 import manifest from "../../package.json"
-import { changeFixture, verifyMount, mountPath } from "../mounted-inputs"
+import { changeFixture, type MountProof, mountPath, verifyMount } from "../mounted-inputs"
 import { computeCheckTask, computeMountCheckTask } from "../task"
 
 /** The same command runs from the source tree and the published workflow package. */
@@ -30,7 +30,7 @@ export const onMachine = Workflow.stepsOf(computeCheckTask).code({
   machine,
   access: { resources: ["machines"], services: [FileStore.FileStore] },
   run: function* () {
-    return yield* reportMachine()
+    return yield* reportMachine(Option.none())
   },
 })
 
@@ -50,7 +50,7 @@ export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
   run: function* (task) {
     yield* requirePlacement()
     const mount = yield* verifyMount(task.fields.fixture)
-    return yield* reportMachine(mount)
+    return yield* reportMachine(Option.some(mount))
   },
 })
 
@@ -69,7 +69,7 @@ export const seedInputs = Workflow.stepsOf(computeMountCheckTask).code({
   access: fixtureAccess,
   run: function* ({ fields }) {
     yield* requirePlacement()
-    const result = yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "seed" })
+    const result = yield* changeFixture({ fixture: fields.fixture, maybeJob: fields.requestedBy, operation: "seed" })
     return { endState: result === "partial" ? "partial" : "seeded" } as const
   },
 })
@@ -86,34 +86,44 @@ export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
   access: fixtureAccess,
   run: function* ({ fields, files }) {
     yield* requirePlacement()
-    yield* changeFixture({ fixture: fields.fixture, job: fields.requestedBy, operation: "cleanup" })
+    yield* changeFixture({ fixture: fields.fixture, maybeJob: fields.requestedBy, operation: "cleanup" })
     // Only a completed mounted check writes both results to the task.
-    const checked = fields.machine && files.some(file => file.name === "machine.json")
+    const checked = Option.exists(fields.machine, String.isNonEmpty) && files.some(file => file.name === "machine.json")
     return { endState: checked ? "cleaned" : "cleanedAfterFailure" } as const
   },
 })
 
+const isVerifiedPlacement = Schema.is(Schema.Struct({ status: Schema.Literal("verified") }))
+
 /** This call belongs to the active run. The server reads and saves placement while its caller waits. */
-function* requirePlacement() {
+function* requirePlacement(): Effect.fn.Return<void, Resources.ResourceCallFailed | Cause.TimeoutError | Error, Resources.Resources> {
   const resources = yield* Resources.Resources
-  const receipt = yield* Effect.gen(() => resources.call(placement)).pipe(Effect.timeout("30 seconds"))
-  if (typeof receipt !== "object" || receipt === null || !("status" in receipt) || receipt.status !== "verified") {
-    return yield* Effect.fail(new Error("The organization did not verify the live machine placement"))
-  }
+  const receipt = yield* pipe(Effect.gen(() => resources.call(placement)), Effect.timeout("30 seconds"))
+  if (!isVerifiedPlacement(receipt)) return yield* Effect.fail(new Error("The organization did not verify the live machine placement"))
 }
 
-function* reportMachine(mount?: { input: string; contents: string; write: "EROFS" }) {
+/**
+ * The machine's memory, as Linux reports it. The report has always held 0 for a machine that has no such report, such as a
+ * Mac running the tests; the log then says why.
+ */
+const readMemoryMib = pipe(
+  Effect.tryPromise(() => Bun.file("/proc/meminfo").text()),
+  Effect.flatMap((memInfo) => pipe(memInfo, String.match(/(?<=^MemTotal:\s+)\d+(?= kB)/m), Option.flatMap(Array.head), Effect.fromOption)),
+  Effect.map((kib) => Math.round(Number(kib) / 1024)),
+  Effect.catch((cause) => Effect.as(Effect.logWarning("the machine's memory can't be read, so machine.json says 0 MiB:", cause), 0)),
+)
+
+function* reportMachine(maybeMount: Option.Option<MountProof>) {
   // Only globals: Convex bundles this definition for its own runtime, which has no node:os.
   const startedAt = Date.now()
   const store = yield* FileStore.FileStore
-  const memInfo = yield* Effect.promise(() => (typeof Bun === "undefined" ? Promise.resolve("") : Bun.file("/proc/meminfo").text().catch(() => "")))
-  const memoryKib = Number(/^MemTotal:\s+(\d+) kB/m.exec(memInfo)?.[1] ?? "0")
+  const memoryMib = yield* readMemoryMib
   const report = {
-    worker: process.env["JIVE_WORKER_ID"] ?? "unknown",
-    ...(mount ? { mount } : {}),
+    worker: Option.getOrElse(Option.fromUndefinedOr(process.env["JIVE_WORKER_ID"]), () => "unknown"),
+    ...Option.match(maybeMount, { onNone: () => ({}), onSome: (mount) => ({ mount }) }),
     cpus: navigator.hardwareConcurrency,
-    memoryMib: Math.round(memoryKib / 1024),
-    bun: typeof Bun === "undefined" ? "none" : Bun.version,
+    memoryMib,
+    bun: "Bun" in globalThis ? Bun.version : "none",
     startedAt,
     checkedAt: Date.now(),
   }
@@ -123,10 +133,11 @@ function* reportMachine(mount?: { input: string; contents: string; write: "EROFS
   if (new TextDecoder().decode(read) !== new TextDecoder().decode(bytes)) {
     return yield* Effect.fail(new Error("a file read back from the organization differs from what was written"))
   }
+  const machineDescription = `ran on ${report.worker}: ${report.cpus} CPUs, ${report.memoryMib} MiB, Bun ${report.bun}`
   return {
     endState: "checked" as const,
-    fields: { machine: report.worker },
+    fields: { machine: Option.some(report.worker) },
     files: [{ name: "machine.json", bytes }],
-    note: `ran on ${report.worker}: ${report.cpus} CPUs, ${report.memoryMib} MiB, Bun ${report.bun}${mount ? " with a verified input and a refused write (EROFS)" : ""}. The organization returned the same file.`,
+    note: `${machineDescription}${Option.isSome(maybeMount) ? " with a verified input and a refused write (EROFS)" : ""}. The organization returned the same file.`,
   }
 }
