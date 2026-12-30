@@ -8,7 +8,7 @@ import { computeCheckTask, computeMountCheckTask } from "../task";
 const machine = {
   most: 1,
   image: "oven/bun:1",
-  command: machineCommand(["@jive-sh/workflow-platform@5.0.0", "convex@1.51.0", "effect@4.1.7", `${manifest.name}@${manifest.version}`]),
+  command: machineCommand(["@jive-sh/workflow-platform@6.2.0", "convex@1.51.0", "effect@4.1.7", `${manifest.name}@${manifest.version}`]),
   cpus: 1,
   memoryGib: 1,
   timeoutSeconds: 600,

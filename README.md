@@ -18,11 +18,26 @@ From the organization's trusted deploy job, call the internal mutation
 You can include a string `requestedBy` in the fields. Read the result with
 `workflows:task({ workflow: "computeCheck", task })`, using the returned task ID.
 
-Both workflows declare one CPU, 1 GiB of memory, internet access, a 600-second deadline and at most one
-worker per workflow. The platform starts `oven/bun:1` with a token for that machine and workflow.
-The worker compares the bytes it writes and reads through the organization file store. A successful task
-ends as `checked`. Its `machine` field identifies the worker. Its retained `machine.json` file records
-the worker ID, CPU count, memory, Bun version and timing.
+Both workflows declare one CPU, 1 GiB of memory, internet access, a 600-second limit per task and at most one
+worker per workflow. The platform starts `oven/bun:1` with a session for that machine and workflow, and the
+machine installs `@jive-sh/workflow-platform` 6.2.0 and this package's own version. The worker compares the
+bytes it writes and reads through the organization file store. A successful task ends as `checked`. Its
+`machine` field identifies the worker. Its retained `machine.json` file records the worker ID, CPU count,
+memory, Bun version and timing.
+
+### A warm machine
+
+`computeCheck` keeps its machine warm (`keepWarm: { kind: "idle", seconds: 120 }`): after each task the machine
+waits 120 seconds for the next one, and a task that arrives in that time runs on the same machine without
+waiting for a new one to start. A machine that waits the whole 120 seconds with no task exits with code 0,
+and the platform removes it. So one check can also prove that a warm machine takes a second task and then
+stops by itself. `computeMountCheck` keeps no machine warm: each of its machines exits once no task is left.
+
+The organization needs what the platform's
+[Keep machines warm](https://github.com/jive-sh/workflow-platform#keep-machines-warm-620) section lists:
+platform 6.2.0 or later, its launcher's `renew` and `waiting` exported as public functions, and a compute
+connector that creates a machine without `timeoutSeconds` (`jive-connector-digitalocean` 0.7.0 or later).
+Without `renew` and `waiting`, the machine can't watch for its next task or renew its session.
 
 ## Test a read-only mount
 
@@ -54,5 +69,6 @@ the test file fails after the worker records ownership. Its **Fixture partially 
 to `computeMountCheck › cleanupInputs`, which removes the owned directory.
 
 The [package tests](src/compute-check.test.ts) compare both generated graphs with the routes and
-permissions from version 0.4.0. GitHub CI uses a fake organization and local fixtures for the worker
-checks. Only the organization's separate, opt-in acceptance run starts cloud workers.
+permissions from version 0.4.0, and check that only `computeCheck` keeps its machine warm. GitHub CI uses a
+fake organization, a stand-in for its launcher and local fixtures for the worker checks. Only the
+organization's separate, opt-in acceptance run starts cloud workers.

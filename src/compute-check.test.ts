@@ -2,8 +2,12 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import { activityOfGraph, problemsOf, type RunnableStep } from "@jive-sh/workflow-platform";
 import {
   type ComputeWorkerEnvironment,
+  type IMachineLaunch,
+  MachineLaunch,
   organizationWorkerPlatform,
   runComputeWorker,
+  SessionDeadline,
+  type WaitingAnswer,
   WorkflowPlatformClient,
 } from "@jive-sh/workflow-platform/worker/index.ts";
 import { Effect, Exit, Option, pipe, Schema, Struct } from "effect";
@@ -107,6 +111,11 @@ describe("the compute check's graph", () => {
     }
   });
 
+  test("keeps the file store check's machine warm for 120 seconds after each task, and the mount check's not at all", () => {
+    expect(packageWorkflows.computeCheck.graph).toHaveProperty("keepWarm", { kind: "idle", seconds: 120 });
+    expect(packageWorkflows.computeMountCheck.graph).not.toHaveProperty("keepWarm");
+  });
+
   test("keeps the names an organization's tasks, history and resource binding are stored under", () => {
     // An organization binds the resource `machines` of the workflow `computeCheck` to a compute connection, and its
     // tasks sit at `onMachine` or ended `checked`: renaming any of these strands them.
@@ -154,9 +163,12 @@ interface StoredStep {
 /** A call of one of the organization's functions, as the worker sends it. */
 const FunctionCall = Schema.fromJsonString(Schema.Struct({ path: Schema.String, args: Schema.Tuple([Schema.Record(Schema.String, Schema.Unknown)]) }));
 
+/** The machine's session, which the worker sends as `sessionToken` to each function and as a bearer token to each file route. */
+const SESSION = "the-token";
+
 /**
- * The organization's server on 127.0.0.1, for the right token only. Its functions hand out one stored task, then nothing, and
- * record what a worker tells them, as JSON. Its file routes keep what a run posts, under the run.
+ * The organization's server on 127.0.0.1, for the right session only. Its functions hand out one stored task, then nothing,
+ * and record what a worker tells them, as JSON. Its file routes keep what a run posts, under the run.
  */
 const fakeOrganization = ({ workflow, step, fields, files, placement }: StoredStep) => {
   const kept = new Map<string, Uint8Array>();
@@ -191,11 +203,13 @@ const fakeOrganization = ({ workflow, step, fields, files, placement }: StoredSt
     hostname: "127.0.0.1",
     async fetch(request) {
       const url = new URL(request.url);
-      if (!Option.contains(Option.fromNullOr(request.headers.get("authorization")), "Bearer the-token")) return new Response("", { status: 401 });
       if (url.pathname.startsWith("/api/")) {
-        const answer = answerOf(Schema.decodeSync(FunctionCall)(await request.text()));
+        const { path, args } = Schema.decodeSync(FunctionCall)(await request.text());
+        if (args[0]["sessionToken"] !== SESSION) return new Response("", { status: 401 });
+        const answer = answerOf({ path, args: [Struct.omit(args[0], ["sessionToken"])] });
         return new Response(`{"status":"success","value":${answer}}`, { headers: { "Content-Type": "application/json" } });
       }
+      if (!Option.contains(Option.fromNullOr(request.headers.get("authorization")), `Bearer ${SESSION}`)) return new Response("", { status: 401 });
       if (url.pathname !== "/worker/files") return new Response("", { status: 404 });
       const run = url.searchParams.getAll("run").join();
       if (request.method === "POST") {
@@ -216,7 +230,11 @@ const machineFile = { name: "machine.json", ref: "probe/machine.json" };
 const verified = '{"status":"verified"}';
 const placementCall = { run: "run-9", resource: "machines", module: "workers", function: "getPlacement", args: {} };
 
-/** Runs one step on a compute worker, on the worker's own code, and says what it told the organization. */
+/**
+ * Runs one step on a compute worker, on the worker's own code, and says what it told the organization and how often it
+ * watched its launcher for more tasks. The launcher answers `stop` to each watch, as it does once a warm machine's launch
+ * should end, and its session lasts longer than one task, so the machine never renews it.
+ */
 const runStoredStep = async (stored: StoredStep) => {
   const { origin, stop, ...organization } = fakeOrganization(stored);
   const { workflow, step } = stored;
@@ -225,12 +243,24 @@ const runStoredStep = async (stored: StoredStep) => {
     JIVE_ORGANIZATION_URL: origin,
     JIVE_ORGANIZATION_SITE_URL: origin,
     JIVE_WORKER_MODULE: "workers",
-    JIVE_WORKER_TOKEN: "the-token",
+    JIVE_ORG_SESSION_TOKEN: SESSION,
     JIVE_WORKER_ID: "checks/one",
     JIVE_WORKFLOW: workflow,
     JIVE_WORKFLOW_MODULE: "jive-agentic-workflow-compute-check/workflows",
     JIVE_COMPUTE_RESOURCE: "machines",
     JIVE_COMPUTE_STEP: Option.some(step),
+  };
+  const watches: Array<Option.Option<WaitingAnswer>> = [];
+  const launcher: IMachineLaunch = {
+    firstSession: { token: SESSION, expiresAt: Date.now() + 60 * 60_000 },
+    *renew() {
+      return yield* Effect.die("a session that outlasts one task is never renewed before the task");
+    },
+    *nextAnswer({ maybeSkipped }) {
+      watches.push(maybeSkipped);
+      return Option.some<WaitingAnswer>({ status: "stop" });
+    },
+    platformWith: (session) => organizationWorkerPlatform({ ...environment, JIVE_ORG_SESSION_TOKEN: session.token }),
   };
   try {
     const exit = await Effect.runPromiseExit(
@@ -238,13 +268,15 @@ const runStoredStep = async (stored: StoredStep) => {
         // The worker imports the module the platform names: this package's workflows export.
         Effect.gen(() => runComputeWorker({ environment, importWorkflowModule: async () => packageWorkflows })),
         Effect.provideService(WorkflowPlatformClient, organizationWorkerPlatform(environment)),
+        Effect.provideService(MachineLaunch, launcher),
+        Effect.provideService(SessionDeadline, { *move() {} }),
         Effect.provide(FetchHttpClient.layer),
       ),
     );
     expect(exit).toEqual(Exit.succeed(1));
     // It asked for this step alone, and once more after it.
     expect(organization.takes).toEqual([[{ workflow, step }], [{ workflow, step }]]);
-    return organization;
+    return { ...organization, watches };
   } finally {
     stop();
   }
@@ -310,6 +342,9 @@ describe("the compute check on a compute worker", () => {
     expect(read).toHaveBeenCalledTimes(mounted ? 1 : 0);
     expect(write).toHaveBeenCalledTimes(mounted ? 1 : 0);
     expect([...run.kept.keys()]).toEqual(["run-9/probe.json", "run-9/machine.json"]);
+    // The file store check's machine stays to watch for its next task, and stops when its launcher says so; the mount
+    // check's machine exits once no task is left, without watching.
+    expect(run.watches).toEqual(workflow === "computeCheck" ? [Option.none()] : []);
   });
 
   test("a machine without a worker ID is recorded as unknown", async () => {
