@@ -20,3 +20,15 @@ export const computeMountCheckTask = TaskSchema.makeWithFiles({
   fields: Schema.Struct({ ...fields, fixture: fixtureDirectory }),
   files: ["machine.json"],
 });
+
+/** How long the lock holder of the mirror check holds the mirror's lock, in seconds: within its step's 600-second limit. */
+export const holdSeconds = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 540 }));
+
+/**
+ * One request of the mirror check. Its branch is the task's own `affinityBranch`, which the organization sets to the
+ * repository it bound to `source`. What the step saw is the task's file `mirror.json`.
+ */
+export const computeMirrorCheckTask = TaskSchema.makeWithFiles({
+  fields: Schema.Struct({ ...fields, holdSeconds: Schema.OptionFromOptionalKey(holdSeconds) }),
+  files: ["mirror.json"],
+});

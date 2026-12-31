@@ -88,12 +88,36 @@ back to 0 there.
    and waits for the proof workers to stop. A failed reserved-share proof with unfinished cleanup
    must be reconciled before the next proof.
 
+## Prove the cached repository volume (0.10.0)
+
+`computeMirrorCheck` proves that machines share a volume of bare git mirrors, as
+`@jive-sh/workflow-platform` 6.8.0 and later keep them
+([Repository affinity and git mirrors](https://github.com/jive-sh/workflow-platform#repository-affinity-and-git-mirrors-570-680)).
+It declares three resources: `machines` (run), `mirrors`, a compute filesystem it mounts at `/mnt/mirrors` and keeps the
+mirrors on (`gitMirrors`), and `source`, a git-host repository it reads. Its CPU budget is 0, like the always check's, so
+it starts no machine until the organization raises it, and it keeps each machine 300 seconds after a task.
+Its machines run `oven/bun:1`, which has `flock` but no git, so their command installs git with apt-get when the
+machine starts (`INSTALL_GIT`), once per machine, before the platform's worker; an image that has git skips it.
+
+A task names the branch it starts from with its own `affinityBranch`, the repository bound to `source`:
+`workflows:createTask({ workflow: "computeMirrorCheck", event: "request", fields: {}, affinityBranch: { repo, branch } })`.
+Its two steps run on machines of their own, two machines at a time:
+
+| Step | Mount | What it does and records |
+| --- | --- | --- |
+| `computeMirrorCheck › fetchFromMirror` | read-write | The worker fetches the branch into the mirror and checks the task out from it. The step keeps in `mirror.json` the commit, when the step started, the mirror's packed size, and how long a fresh `git clone --bare` of the repository takes on the same machine. A task with `holdSeconds` (1 to 540) then holds the lock every writer of the mirror takes, `<mirror>.lock`, with `flock` that long and ends `held`: the organization removes its machine while it holds the lock, to show the volume lets the next writer in. |
+| `computeMirrorCheck › readFromMirror` | read-only | The worker checks the task out from what the mirror holds, writing nothing. The step keeps in `mirror.json` the commit and that a write to the volume fails with `EROFS`. The task ends `checked`. |
+
+Either step that fails ends its task `failed` at once, with why in the task's note. The organization's run times the
+checkout from when the run was taken to `enteredAt`, and compares it with `freshCloneMs`.
+
 ## Read the queues
 
 The [file store check](workflows/compute-check.bpmn) starts at **File store check requested**.
 The [always check](workflows/compute-always-check.bpmn) starts at **Kept machine check requested**.
 The [mount check](workflows/compute-mount-check.bpmn) starts at **Mount check requested**.
-All three accept the `request` event. All four steps run code and need no model group.
+The [mirror check](workflows/compute-mirror-check.bpmn) starts at **Mirror check requested**.
+All four accept the `request` event. All six steps run code and need no model group.
 
 Each step declares its possible outcomes in [`endStates`](src/steps/on-machine.ts). The compiler uses
 the BPMN start event's name as the input title and applies each `jive:guard` with

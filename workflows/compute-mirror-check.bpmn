@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The mirror check: a request's task is checked out from the shared volume of git mirrors twice, first on a machine
+     that mounts it read-write and fetches the branch into it, then on one that mounts it read-only and writes nothing.
+     A task that asks to hold the mirror's lock ends after the first step, held. jive:kind and jive:export bind each
+     element to the value src/index.ts exports. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:jive="https://jive.sh/schema/workflow/1"
+                  id="computeMirrorCheckDefinitions" targetNamespace="https://jive.sh/workflows">
+  <bpmn:signal id="requestSignal" name="a request" />
+  <bpmn:process id="computeMirrorCheck" name="Compute mirror check" isExecutable="true" jive:export="computeMirrorCheck" jive:module="./src/compute-check.ts">
+    <bpmn:startEvent id="request" name="Mirror check requested" jive:kind="request">
+      <bpmn:outgoing>toFetch</bpmn:outgoing>
+      <bpmn:signalEventDefinition signalRef="requestSignal" />
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="fetchFromMirror" name="Fetch from the mirror" jive:kind="code" jive:export="fetchFromMirror">
+      <bpmn:incoming>toFetch</bpmn:incoming>
+      <bpmn:outgoing>toFetchResult</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="fetchResult" name="fetched?" jive:ends="fetchFromMirror">
+      <bpmn:incoming>toFetchResult</bpmn:incoming>
+      <bpmn:outgoing>toRead</bpmn:outgoing>
+      <bpmn:outgoing>lockHeld</bpmn:outgoing>
+      <bpmn:outgoing>fetchFailed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:serviceTask id="readFromMirror" name="Read from the mirror" jive:kind="code" jive:export="readFromMirror">
+      <bpmn:incoming>toRead</bpmn:incoming>
+      <bpmn:outgoing>toReadResult</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:exclusiveGateway id="readResult" name="read?" jive:ends="readFromMirror">
+      <bpmn:incoming>toReadResult</bpmn:incoming>
+      <bpmn:outgoing>readChecked</bpmn:outgoing>
+      <bpmn:outgoing>readFailed</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:endEvent id="endChecked" name="checked" jive:end="checked">
+      <bpmn:incoming>readChecked</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="endHeld" name="held" jive:end="held">
+      <bpmn:incoming>lockHeld</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="endFailed" name="failed" jive:end="failed">
+      <bpmn:incoming>fetchFailed</bpmn:incoming>
+      <bpmn:incoming>readFailed</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="toFetch" sourceRef="request" targetRef="fetchFromMirror" />
+    <bpmn:sequenceFlow id="toFetchResult" sourceRef="fetchFromMirror" targetRef="fetchResult" />
+    <bpmn:sequenceFlow id="toRead" name="checked" sourceRef="fetchResult" targetRef="readFromMirror" jive:guard="Fetched and checked out" />
+    <bpmn:sequenceFlow id="lockHeld" name="held" sourceRef="fetchResult" targetRef="endHeld" jive:guard="Lock held" />
+    <bpmn:sequenceFlow id="fetchFailed" name="failed" sourceRef="fetchResult" targetRef="endFailed" jive:guard="Fetch failed" />
+    <bpmn:sequenceFlow id="toReadResult" sourceRef="readFromMirror" targetRef="readResult" />
+    <bpmn:sequenceFlow id="readChecked" name="checked" sourceRef="readResult" targetRef="endChecked" jive:guard="Read and write refused" />
+    <bpmn:sequenceFlow id="readFailed" name="failed" sourceRef="readResult" targetRef="endFailed" jive:guard="Read failed" />
+  </bpmn:process>
+</bpmn:definitions>

@@ -5,10 +5,10 @@ import { changeFixture, type MountProof, mountPath, verifyMount } from "../mount
 import { computeCheckTask, computeMountCheckTask } from "../task";
 
 /** The same command runs from the source tree and the published workflow package. */
-const machine = {
+export const checkMachine = {
   most: 1,
   image: "oven/bun:1",
-  command: machineCommand(["@jive-sh/workflow-platform@6.2.0", "convex@1.51.0", "effect@4.1.7", `${manifest.name}@${manifest.version}`]),
+  command: machineCommand(["convex@1.51.0", "effect@4.1.7", `${manifest.name}@${manifest.version}`]),
   cpus: 1,
   memoryGib: 1,
   timeoutSeconds: 600,
@@ -24,7 +24,7 @@ export const onMachine = Workflow.stepsOf(computeCheckTask).code({
     description: "Write a worker report, read it back and compare the bytes before saving machine.json.",
   }),
   endStates: ["checked"],
-  maybeMachine: Option.some(machine),
+  maybeMachine: Option.some(checkMachine),
   access: { ...Workflow.NO_ACCESS, resources: ["machines"], services: [FileStore.FileStore] },
   run: function* () {
     return yield* reportMachine(Option.none());
@@ -47,7 +47,7 @@ export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
   }),
   endStates: ["checked", "failed"],
   maybeRetries: Option.some(ONCE),
-  maybeMachine: Option.some({ ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: true }] }),
+  maybeMachine: Option.some({ ...checkMachine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: true }] }),
   access: { ...Workflow.NO_ACCESS, resources: ["machines", "inputs"], services: [FileStore.FileStore, Resources.Resources] },
   run: function* (task) {
     yield* requirePlacement();
@@ -56,7 +56,7 @@ export const onMountedMachine = Workflow.stepsOf(computeMountCheckTask).code({
   },
 });
 
-const writableProofMachine = { ...machine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: false }] } as const;
+const writableProofMachine = { ...checkMachine, filesystems: [{ filesystem: "inputs", path: mountPath, readOnly: false }] } as const;
 const fixtureAccess = { ...Workflow.NO_ACCESS, resources: ["machines", "inputs"], services: [Resources.Resources] } as const;
 
 export const seedInputs = Workflow.stepsOf(computeMountCheckTask).code({

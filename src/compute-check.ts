@@ -1,5 +1,5 @@
 import type { ResourceDeclaration } from "@jive-sh/workflow-platform";
-import { computeCheckTask, computeMountCheckTask } from "./task";
+import { computeCheckTask, computeMirrorCheckTask, computeMountCheckTask } from "./task";
 
 const machines = { provider: "compute", type: "worker", permissions: ["run"] } satisfies ResourceDeclaration;
 
@@ -40,4 +40,24 @@ export const computeMountCheck = {
     machines,
     inputs: { provider: "compute", type: "filesystem", permissions: ["mount"] } satisfies ResourceDeclaration,
   },
+} as const;
+
+/**
+ * The proof that machines share a cached repository volume (jive-sh/workflow-platform#60); its flow is
+ * workflows/compute-mirror-check.bpmn. Its steps run on machines that mount `mirrors` and keep the bare git mirrors of
+ * the repository bound to `source` there (`gitMirrors`), two at a time, so two machines write one mirror at once. Each
+ * machine waits 300 seconds after a task for the next one, so a second task on a warm machine fetches only the commits
+ * that are new. Its CPU budget is 0, as the always check's is: the organization raises it only while it runs the proof,
+ * and a deploy never starts its machines.
+ */
+export const computeMirrorCheck = {
+  task: computeMirrorCheckTask,
+  endStates: ["checked", "held", "failed"],
+  budgets: { agents: 0, cpu: 0 },
+  resources: {
+    machines,
+    mirrors: { provider: "compute", type: "filesystem", permissions: ["mount"] } satisfies ResourceDeclaration,
+    source: { provider: "git-host", type: "repository", permissions: ["read"] } satisfies ResourceDeclaration,
+  },
+  keepWarm: { kind: "idle", seconds: 300 },
 } as const;

@@ -104,13 +104,15 @@ describe("the compute check's graph", () => {
     }
   });
 
-  test("keeps each worker on the compiled platform and workflow versions with the same machine limits", () => {
-    const platform = `@jive-sh/workflow-platform@${manifest.devDependencies["@jive-sh/workflow-platform"]}`;
+  test("keeps each worker on its organization's platform version and this workflow version, with the same machine limits", () => {
+    // Since platform 6.3.0 a machine installs the platform its organization's server runs, whatever a package names.
+    const platform = '"@jive-sh/workflow-platform@$JIVE_PLATFORM_VERSION"';
     for (const workflow of packageWorkflows.workflows) {
       for (const step of workflow.graph.steps) {
         const machine = Option.getOrThrow(Option.fromUndefinedOr(step.machine));
         expect(machine).toMatchObject({
-          most: 1,
+          // The mirror check runs two machines at once, so two of them write one mirror together.
+          most: workflow.name === "computeMirrorCheck" ? 2 : 1,
           image: "oven/bun:1",
           cpus: 1,
           memoryGib: 1,
@@ -271,6 +273,8 @@ const runStoredStep = async (stored: StoredStep) => {
     JIVE_WORKFLOW_MODULE: "jive-agentic-workflow-compute-check/workflows",
     JIVE_COMPUTE_RESOURCE: "machines",
     JIVE_COMPUTE_STEP: Option.some(step),
+    // The version the launcher puts in a machine's environment: its server's, here the exact one this package pins.
+    JIVE_PLATFORM_VERSION: Option.some(manifest.devDependencies["@jive-sh/workflow-platform"]),
   };
   const watches: Array<Option.Option<WaitingAnswer>> = [];
   const launcher: IMachineLaunch = {
