@@ -1,25 +1,15 @@
-import { FileStore, Workflow } from "@jive-sh/workflow-platform";
-import { Array as Arr, Option, pipe } from "effect";
+import { FileStore, withGit, Workflow } from "@jive-sh/workflow-platform";
+import { Option, pipe } from "effect";
 import { checkoutOf, freshCloneMs, holdLock, mirrorPackKib, mirrorsPath, mirrorTools, refusesWrite } from "../mirror-proof";
 import { computeMirrorCheckTask } from "../task";
 import { checkMachine } from "./on-machine";
 
 /**
- * Installs git when the machine starts, unless its image has it: a git mirror needs git, and no `oven/bun` image has it
- * (Bun's Debian image adds only ca-certificates and Bun to debian:trixie, which has flock). An image of our own would
- * need keeping up; this runs once per machine, not per task, as root, which the image runs as.
+ * Two machines at a time, so two of them write one mirror at once; each keeps its mirrors on the volume `mirrors`. A git
+ * mirror needs git, and no `oven/bun` image has it (Bun's Debian image adds only ca-certificates and Bun to
+ * debian:trixie, which has flock), so the platform's `withGit` installs it when the machine starts, once per machine,
+ * before the worker; it does nothing on an image that has git.
  */
-export const INSTALL_GIT =
-  "command -v git > /dev/null || (export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -qq -y --no-install-recommends git) > /dev/null";
-
-/** `command` with git installed first. The platform still finds its bundled worker in the script's last statement. */
-export const withGit = (command: ReadonlyArray<string>): ReadonlyArray<string> =>
-  Option.match(Arr.get(command, 2), {
-    onNone: () => command,
-    onSome: (script) => [...command.slice(0, 2), `set -e; ${INSTALL_GIT}; ${script}`],
-  });
-
-/** Two machines at a time, so two of them write one mirror at once; each keeps its mirrors on the volume `mirrors`. */
 const mirrorMachine = (readOnly: boolean) =>
   ({
     ...checkMachine,

@@ -96,8 +96,9 @@ back to 0 there.
 It declares three resources: `machines` (run), `mirrors`, a compute filesystem it mounts at `/mnt/mirrors` and keeps the
 mirrors on (`gitMirrors`), and `source`, a git-host repository it reads. Its CPU budget is 0, like the always check's, so
 it starts no machine until the organization raises it, and it keeps each machine 300 seconds after a task.
-Its machines run `oven/bun:1`, which has `flock` but no git, so their command installs git with apt-get when the
-machine starts (`INSTALL_GIT`), once per machine, before the platform's worker; an image that has git skips it.
+Its machines run `oven/bun:1`, which has `flock` but no git, so their command installs git when the machine starts, once
+per machine, before the platform's worker, with `@jive-sh/workflow-platform`'s `withGit` (6.10.0); an image that has
+git skips it.
 
 A task names the branch it starts from with its own `affinityBranch`, the repository bound to `source`:
 `workflows:createTask({ workflow: "computeMirrorCheck", event: "request", fields: {}, affinityBranch: { repo, branch } })`.

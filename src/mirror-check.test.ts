@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { activityOfGraph, FileStore, type GitWorkspaceCheckout, problemsOf, runsBundledWorker } from "@jive-sh/workflow-platform";
+import { activityOfGraph, FileStore, type GitWorkspaceCheckout, INSTALL_GIT, problemsOf, runsBundledWorker } from "@jive-sh/workflow-platform";
 import { createGitMirrorWorkspace, GIT_MIRROR_WORKSPACE_DEFAULTS, GitWorkspaceError } from "@jive-sh/workflow-platform/worker/index.ts";
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Record, Schema } from "effect";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { holdLock, lockPathOf, mirrorTools } from "./mirror-proof";
 import * as packageWorkflows from "./generated/workflows";
-import { fetchFromMirror, INSTALL_GIT, readFromMirror } from "./steps/mirror";
+import { fetchFromMirror, readFromMirror } from "./steps/mirror";
 
 afterEach(() => mock.restore());
 
@@ -245,7 +245,7 @@ describe("the lock the hold step takes", () => {
 describe("the mirror check's machines", () => {
   const machines = packageWorkflows.computeMirrorCheck.graph.steps.map((step) => Option.getOrThrow(Option.fromUndefinedOr(step.machine)));
 
-  test("install git before the platform's worker, which the platform still finds as the command's last statement", () => {
+  test("install git with the platform's withGit before its worker, which the platform still finds as the command's last statement", () => {
     expect(machines).toHaveLength(2);
     for (const machine of machines) {
       expect(Option.getOrThrow(Option.fromUndefinedOr(machine.command[2]))).toStartWith(`set -e; ${INSTALL_GIT}; `);
