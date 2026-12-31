@@ -23,7 +23,8 @@ You can include a string `requestedBy` in the fields. Read the result with
 
 Every workflow here declares one CPU, 1 GiB of memory, internet access, a 600-second limit per task and at most one
 worker per workflow. The platform starts `oven/bun:1` with a session for that machine and workflow, and the
-machine installs `@jive-sh/workflow-platform` 6.2.0 and this package's own version. The worker compares the
+machine installs the platform version the organization's server runs (platform 6.3.0 and later) and this
+package's own version. The worker compares the
 bytes it writes and reads through the organization file store. A successful task ends as `checked`. Its
 `machine` field identifies the worker. Its retained `machine.json` file records the worker ID, CPU count,
 memory, Bun version and timing.
