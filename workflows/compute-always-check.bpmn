@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The always check: the same one step as the compute check, in a workflow that keeps one machine for it started even when
+     no task waits (keepWarm always), held off by a CPU budget of 0 until the organization raises it for a check. A request
+     starts a task, its one step On machine runs on that kept machine, and the task ends checked. jive:kind and jive:export
+     bind each element to the value src/index.ts exports. -->
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:jive="https://jive.sh/schema/workflow/1"
+                  id="computeAlwaysCheckDefinitions" targetNamespace="https://jive.sh/workflows">
+  <bpmn:signal id="requestSignal" name="a request" />
+  <bpmn:process id="computeAlwaysCheck" name="Compute always check" isExecutable="true" jive:export="computeAlwaysCheck" jive:module="./src/compute-check.ts">
+    <bpmn:startEvent id="request" name="Kept machine check requested" jive:kind="request">
+      <bpmn:outgoing>toOnMachine</bpmn:outgoing>
+      <bpmn:signalEventDefinition signalRef="requestSignal" />
+    </bpmn:startEvent>
+    <bpmn:serviceTask id="onMachine" name="On machine" jive:kind="code" jive:export="onMachine">
+      <bpmn:incoming>toOnMachine</bpmn:incoming>
+      <bpmn:outgoing>toChecked</bpmn:outgoing>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="endChecked" name="checked" jive:end="checked">
+      <bpmn:incoming>toChecked</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="toOnMachine" sourceRef="request" targetRef="onMachine" />
+    <bpmn:sequenceFlow id="toChecked" sourceRef="onMachine" targetRef="endChecked" jive:guard="Report verified" />
+  </bpmn:process>
+</bpmn:definitions>

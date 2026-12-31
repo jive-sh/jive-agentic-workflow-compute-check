@@ -17,6 +17,20 @@ export const computeCheck = {
   keepWarm: { kind: "idle", seconds: 120 },
 } as const;
 
+/**
+ * The settings of the check that a machine kept by `always` starts with no task waiting, renews its session and still takes
+ * a task; its flow is workflows/compute-always-check.bpmn, the same one step as `computeCheck`. Its CPU budget is 0, so its
+ * first registration starts no machine, and a later registration keeps whatever budget the organization set since: the
+ * organization raises it to 1 only while it runs the check, and lowers it to 0 again, which drains the kept machine.
+ */
+export const computeAlwaysCheck = {
+  task: computeCheckTask,
+  endStates: ["checked"],
+  budgets: { agents: 0, cpu: 0 },
+  resources: { machines },
+  keepWarm: { kind: "always" },
+} as const;
+
 /** The proof has a separate queue and holder. Only the proof needs a temporary inputs binding. */
 export const computeMountCheck = {
   task: computeMountCheckTask,

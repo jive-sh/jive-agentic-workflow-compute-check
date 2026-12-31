@@ -1,8 +1,11 @@
 # jive-agentic-workflow-compute-check
 
 Use `computeCheck` to verify that the workflow platform can start a worker and that the worker can store and
-retrieve a file through the organization. An independent workflow, `computeMountCheck`, tests read-only
-filesystem mounts. You can leave its filesystem unbound between acceptance runs.
+retrieve a file through the organization. `computeAlwaysCheck` runs the same check on a machine that
+`keepWarm: { kind: "always" }` keeps, so an organization can prove that such a machine starts with no task waiting,
+renews its session and still takes a task. It starts nothing until the organization gives it a CPU budget. An
+independent workflow, `computeMountCheck`, tests read-only filesystem mounts. You can leave its filesystem unbound
+between acceptance runs.
 
 ## Run the normal check
 
@@ -18,7 +21,7 @@ From the organization's trusted deploy job, call the internal mutation
 You can include a string `requestedBy` in the fields. Read the result with
 `workflows:task({ workflow: "computeCheck", task })`, using the returned task ID.
 
-Both workflows declare one CPU, 1 GiB of memory, internet access, a 600-second limit per task and at most one
+Every workflow here declares one CPU, 1 GiB of memory, internet access, a 600-second limit per task and at most one
 worker per workflow. The platform starts `oven/bun:1` with a session for that machine and workflow, and the
 machine installs `@jive-sh/workflow-platform` 6.2.0 and this package's own version. The worker compares the
 bytes it writes and reads through the organization file store. A successful task ends as `checked`. Its
@@ -38,6 +41,34 @@ The organization needs what the platform's
 platform 6.2.0 or later, its launcher's `renew` and `waiting` exported as public functions, and a compute
 connector that creates a machine without `timeoutSeconds` (`jive-connector-digitalocean` 0.7.0 or later).
 Without `renew` and `waiting`, the machine can't watch for its next task or renew its session.
+
+## Check a machine kept by `always`
+
+`computeAlwaysCheck` has the same one step as `computeCheck`, `onMachine`, and the same `machines` resource. It
+keeps one machine for that step at all times (`keepWarm: { kind: "always" }`), started even when no task is waiting,
+but its CPU budget is 0. While the budget is 0 it starts no machine:
+
+- A workflow's first registration takes its budgets from the graph, and every later registration, as each deploy
+  makes, keeps the budgets the organization has set since. Installing the workflow, and deploying the organization
+  again, therefore never starts its machine.
+- Pausing it would not do the same: a registration sets each workflow's pause to the organization's own.
+
+To run the check, the organization:
+
+1. binds `computeAlwaysCheck.machines` to a test pool, as it binds `computeCheck.machines`;
+2. sets the workflow's budgets to `{ agents: 0, cpu: 1 }` with its internal `workflows:setBudgets`. The launcher then
+   starts one machine with no task waiting;
+3. waits for the machine to renew its session, which it does about 25 minutes after it starts, while it waits;
+4. requests a task with `workflows:createTask({ workflow: "computeAlwaysCheck", event: "request", fields: {} })`, which
+   ends `checked` on the same machine;
+5. sets the budgets back to `{ agents: 0, cpu: 0 }`. The launcher drains the machine and removes it.
+
+What it costs: while the CPU budget is 1, the workflow keeps one machine (1 CPU and 1 GiB, on DigitalOcean the
+droplet those pick) running around the clock, whether or not a task comes. Nothing in this package lowers the budget
+again: the organization does, and it should also do so on a timer of its own, so a check that stops halfway leaves no
+machine running. [jive-sh/organization](https://github.com/jive-sh/organization#check-a-machine-kept-by-always) lowers
+it after 45 minutes. An owner who raises the budget by hand on the workflow page keeps the machine until they set it
+back to 0 there.
 
 ## Test a read-only mount
 
@@ -59,8 +90,9 @@ Without `renew` and `waiting`, the machine can't watch for its next task or rene
 ## Read the queues
 
 The [file store check](workflows/compute-check.bpmn) starts at **File store check requested**.
+The [always check](workflows/compute-always-check.bpmn) starts at **Kept machine check requested**.
 The [mount check](workflows/compute-mount-check.bpmn) starts at **Mount check requested**.
-Both still accept the `request` event. All four steps run code and need no model group.
+All three accept the `request` event. All four steps run code and need no model group.
 
 Each step declares its possible outcomes in [`endStates`](src/steps/on-machine.ts). The compiler uses
 the BPMN start event's name as the input title and applies each `jive:guard` with
@@ -68,7 +100,8 @@ the BPMN start event's name as the input title and applies each `jive:guard` wit
 the test file fails after the worker records ownership. Its **Fixture partially written** queue leads
 to `computeMountCheck › cleanupInputs`, which removes the owned directory.
 
-The [package tests](src/compute-check.test.ts) compare both generated graphs with the routes and
-permissions from version 0.4.0, and check that only `computeCheck` keeps its machine warm. GitHub CI uses a
+The [package tests](src/compute-check.test.ts) compare the generated graphs with the routes and
+permissions from version 0.4.0, check how long each workflow keeps its machine, and check that `computeAlwaysCheck`
+is registered with a CPU budget of 0. GitHub CI uses a
 fake organization, a stand-in for its launcher and local fixtures for the worker checks. Only the
 organization's separate, opt-in acceptance run starts cloud workers.

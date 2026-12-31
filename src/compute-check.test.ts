@@ -39,6 +39,15 @@ describe("the compute check's graph", () => {
       },
     },
     {
+      name: "computeAlwaysCheck",
+      graph: packageWorkflows.computeAlwaysCheck.graph,
+      outcomes: outcomesOf(packageWorkflows.computeAlwaysCheck.runnableSteps),
+      queues: {
+        "event.request>step.onMachine": "Kept machine check requested",
+        "step.onMachine.checked>end.checked": "Report verified",
+      },
+    },
+    {
       name: "computeMountCheck",
       graph: packageWorkflows.computeMountCheck.graph,
       outcomes: outcomesOf(packageWorkflows.computeMountCheck.runnableSteps),
@@ -74,18 +83,22 @@ describe("the compute check's graph", () => {
 
   test("shows the requested checks as code and identifies the worker placement calls", () => {
     const normal = activityOfGraph(packageWorkflows.computeCheck.graph);
+    const kept = activityOfGraph(packageWorkflows.computeAlwaysCheck.graph);
     const proof = activityOfGraph(packageWorkflows.computeMountCheck.graph);
     expect(normal.title).toBe("Compute check");
+    expect(kept.title).toBe("Compute always check");
     expect(proof.title).toBe("Compute mount check");
-    for (const workflow of [normal, proof]) {
+    for (const workflow of [normal, kept, proof]) {
       expect(workflow.inputs).toEqual([{ id: "request", name: "enqueue" }]);
       for (const step of workflow.steps) {
         expect(step.kind).toBe("code");
         expect(step.description).toMatch(/\S/);
       }
     }
-    expect(normal.steps).toMatchObject([{ id: "onMachine", title: "Check the organization file store" }]);
-    for (const step of normal.steps) expect(step).not.toHaveProperty("effects");
+    for (const workflow of [normal, kept]) {
+      expect(workflow.steps).toMatchObject([{ id: "onMachine", title: "Check the organization file store" }]);
+      for (const step of workflow.steps) expect(step).not.toHaveProperty("effects");
+    }
     for (const step of proof.steps) {
       expect(step).toHaveProperty("effects", [{ op: "action", resource: "machines", name: "getPlacement" }]);
     }
@@ -111,22 +124,31 @@ describe("the compute check's graph", () => {
     }
   });
 
-  test("keeps the file store check's machine warm for 120 seconds after each task, and the mount check's not at all", () => {
+  test("keeps the file store check's machine warm for 120 seconds after each task, the always check's at all times, and the mount check's not at all", () => {
     expect(packageWorkflows.computeCheck.graph).toHaveProperty("keepWarm", { kind: "idle", seconds: 120 });
+    expect(packageWorkflows.computeAlwaysCheck.graph).toHaveProperty("keepWarm", { kind: "always" });
     expect(packageWorkflows.computeMountCheck.graph).not.toHaveProperty("keepWarm");
+  });
+
+  test("registers the always check with no CPU to start its machine, and the other two with one", () => {
+    // A first registration takes its budgets from the graph and a later one keeps the stored ones, so a CPU budget of 0
+    // here is what keeps a deploy from starting the always check's machine.
+    expect(packageWorkflows.computeAlwaysCheck.graph.budgets).toEqual({ agents: 0, cpu: 0 });
+    expect(packageWorkflows.computeCheck.graph.budgets).toEqual({ agents: 0, cpu: 1 });
+    expect(packageWorkflows.computeMountCheck.graph.budgets).toEqual({ agents: 0, cpu: 1 });
   });
 
   test("keeps the names an organization's tasks, history and resource binding are stored under", () => {
     // An organization binds the resource `machines` of the workflow `computeCheck` to a compute connection, and its
     // tasks sit at `onMachine` or ended `checked`: renaming any of these strands them.
-    const normal = packageWorkflows.computeCheck.graph;
-    expect(normal).toHaveProperty("resources", { machines: { provider: "compute", type: "worker", permissions: ["run"] } });
-    expect(normal.endStates).toEqual(["checked"]);
-    expect(normal.budgets).toEqual({ agents: 0, cpu: 1 });
-    expect(normal.steps.map((step) => step.id)).toEqual(["onMachine"]);
-    for (const step of normal.steps) {
-      expect(step).toHaveProperty("access", { services: ["FileStore"], resources: ["machines"] });
-      expect(step).toHaveProperty("machine.filesystems", []);
+    for (const normal of [packageWorkflows.computeCheck.graph, packageWorkflows.computeAlwaysCheck.graph]) {
+      expect(normal).toHaveProperty("resources", { machines: { provider: "compute", type: "worker", permissions: ["run"] } });
+      expect(normal.endStates).toEqual(["checked"]);
+      expect(normal.steps.map((step) => step.id)).toEqual(["onMachine"]);
+      for (const step of normal.steps) {
+        expect(step).toHaveProperty("access", { services: ["FileStore"], resources: ["machines"] });
+        expect(step).toHaveProperty("machine.filesystems", []);
+      }
     }
     const proof = packageWorkflows.computeMountCheck.graph;
     expect(proof.endStates).toEqual(["checked", "failed"]);
@@ -308,6 +330,7 @@ describe("the compute check on a compute worker", () => {
   test.each<{ readonly workflow: string; readonly step: string; readonly stored: StoredFields; readonly mounted: boolean; readonly note: string }>([
     { workflow: "computeCheck", step: "onMachine", stored: {}, mounted: false, note: "." },
     { workflow: "computeCheck", step: "onMachine", stored: { requestedBy: "the deploy" }, mounted: false, note: "." },
+    { workflow: "computeAlwaysCheck", step: "onMachine", stored: { requestedBy: "42-1" }, mounted: false, note: "." },
     {
       workflow: "computeMountCheck",
       step: "onMountedMachine",
@@ -342,9 +365,9 @@ describe("the compute check on a compute worker", () => {
     expect(read).toHaveBeenCalledTimes(mounted ? 1 : 0);
     expect(write).toHaveBeenCalledTimes(mounted ? 1 : 0);
     expect([...run.kept.keys()]).toEqual(["run-9/probe.json", "run-9/machine.json"]);
-    // The file store check's machine stays to watch for its next task, and stops when its launcher says so; the mount
-    // check's machine exits once no task is left, without watching.
-    expect(run.watches).toEqual(workflow === "computeCheck" ? [Option.none()] : []);
+    // The machines of the file store check and the always check stay to watch for their next task, and stop when their
+    // launcher says so; the mount check's machine exits once no task is left, without watching.
+    expect(run.watches).toEqual(workflow === "computeMountCheck" ? [] : [Option.none()]);
   });
 
   test("a machine without a worker ID is recorded as unknown", async () => {

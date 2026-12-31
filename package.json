@@ -1,8 +1,8 @@
 {
   "$schema": "./package.schema.json",
   "name": "jive-agentic-workflow-compute-check",
-  "description": "Check a platform worker and the organization file store, with a separate opt-in workflow for read-only filesystem acceptance.",
-  "version": "0.8.0",
+  "description": "Check a platform worker and the organization file store, a machine kept by keepWarm always, and, opt-in, read-only filesystem mounts.",
+  "version": "0.9.0",
   "license": "MIT",
   "type": "module",
   "scripts": {
