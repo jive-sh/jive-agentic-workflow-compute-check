@@ -11,10 +11,11 @@ between acceptance runs.
 
 Install the definitions from `jive-agentic-workflow-compute-check/workflows` and their names from
 `jive-agentic-workflow-compute-check/workflow-names`. Use the same package version on the server and worker.
+It runs on `@jive-sh/workflow-platform` 7.3.0 and later, and 8 (`^7.3.0 || ^8.0.0`); CI tests it on 7.3.0 and 8.6.0.
 Bind `computeCheck.machines` to the organization's named compute worker pool. Each workflow declares
-only `run` on its worker resource. The connector checks the creator when a holder reads or removes a
-worker. The installation supplies the connection and pool. The `onMachine` step declares an empty
-`filesystems` array. It needs no shared storage or fixture.
+only `run` on its worker resource. From platform 7.0.0 the platform decides which machines its launcher may start,
+read and remove, by each launch's own row, and the connector checks nothing of who calls. The installation supplies the
+connection and pool. The `onMachine` step declares an empty `filesystems` array. It needs no shared storage or fixture.
 
 From the organization's trusted deploy job, call the internal mutation
 `workflows:createTask({ workflow: "computeCheck", event: "request", fields: {} })`.
@@ -72,6 +73,12 @@ it after 45 minutes. An owner who raises the budget by hand on the workflow page
 back to 0 there.
 
 ## Test a read-only mount
+
+**No organization can run this check today.** Each of its steps first asks the organization to verify the machine's
+placement with `workers.getPlacement`, which only the DigitalOcean connector has and the compute contract doesn't. The
+organization's server refuses it, as it refuses every call a step makes to a compute connector other than reading its
+own bound filesystem, so each step fails with "The organization did not verify the live machine placement"
+([issue 4](https://github.com/jive-sh/jive-agentic-workflow-compute-check/issues/4)).
 
 1. Use the organization's proof submission with an exclusive share verified by its provider ID.
    Keep `computeMountCheck.machines` bound to the test pool and pin `computeMountCheck.inputs` to that ID
