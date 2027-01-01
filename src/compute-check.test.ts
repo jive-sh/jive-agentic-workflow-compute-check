@@ -12,9 +12,12 @@ import {
 } from "@jive-sh/workflow-platform/worker/index.ts";
 import { Effect, Exit, Option, pipe, Schema, Struct } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import manifest from "../package.json";
+import { mirrorsPath, mirrorTools } from "./mirror-proof";
 import { changeFixture, mountedInputs, verifyMount } from "./mounted-inputs";
 import * as packageWorkflows from "./generated/workflows";
 
@@ -172,7 +175,8 @@ describe("the compute check's graph", () => {
   });
 });
 
-type StoredFields = Readonly<Record<string, string>>;
+/** A task's fields as the organization stores them, encoded: the mirror check's `holdSeconds` is a number. */
+type StoredFields = Readonly<Record<string, string | number>>;
 
 /** A task as the organization stores it and hands it to the worker of one step, and what it answers about the worker's placement. */
 interface StoredStep {
@@ -184,6 +188,24 @@ interface StoredStep {
   readonly placement: string;
 }
 
+/** How the organization bound one of a workflow's resources. */
+interface Binding {
+  readonly connection: string;
+  readonly provider: string;
+  readonly type: string;
+  readonly instance: string;
+}
+
+/**
+ * What the organization adds to a task of a step whose machine keeps git mirrors: the branch the task names, how it bound
+ * the workflow's resources, and the git host's answer to `repositories.get` on the repository bound to `source`, as JSON text.
+ */
+interface StoredBranch {
+  readonly affinityBranch: { readonly repo: string; readonly branch: string };
+  readonly resources: Readonly<Record<string, Binding>>;
+  readonly repository: string;
+}
+
 /** A call of one of the organization's functions, as the worker sends it. */
 const FunctionCall = Schema.fromJsonString(Schema.Struct({ path: Schema.String, args: Schema.Tuple([Schema.Record(Schema.String, Schema.Unknown)]) }));
 
@@ -192,16 +214,20 @@ const SESSION = "the-token";
 
 /**
  * The organization's server on 127.0.0.1, for the right session only. Its functions hand out one stored task, then nothing,
- * and record what a worker tells them, as JSON. Its file routes keep what a run posts, under the run.
+ * and record what a worker tells them, as JSON. Its file routes keep what a run posts, under the run. It passes a run's
+ * `repositories.get` to the git host, which answers what `maybeBranch` says, and any other resource call to the compute
+ * connector, which answers `placement`.
  */
-const fakeOrganization = ({ workflow, step, fields, files, placement }: StoredStep) => {
+const fakeOrganization = ({ workflow, step, fields, files, placement }: StoredStep, maybeBranch: Option.Option<StoredBranch>) => {
   const kept = new Map<string, Uint8Array>();
   const takes: Array<unknown> = [];
   /** What each completed run reported: a key that wasn't sent isn't here. */
   const completions: Array<unknown> = [];
   const failures: Array<unknown> = [];
-  const placementCalls: Array<unknown> = [];
-  const waiting = [JSON.stringify({ run: "run-9", workflow, step, task: { id: "task-9", fields, files, notes: [] } })];
+  const resourceCalls: Array<unknown> = [];
+  const onTask = Option.match(maybeBranch, { onNone: () => ({}), onSome: ({ affinityBranch, resources }) => ({ affinityBranch, resources }) });
+  const waiting = [JSON.stringify({ run: "run-9", workflow, step, task: { id: "task-9", fields, files, notes: [] }, ...onTask })];
+  const repository = Option.match(maybeBranch, { onNone: () => '{"status":"missing"}', onSome: (branch) => branch.repository });
   const answerOf = ({ path, args: [sent] }: typeof FunctionCall.Type): string => {
     switch (path) {
       case "workers:budgets":
@@ -216,8 +242,8 @@ const fakeOrganization = ({ workflow, step, fields, files, placement }: StoredSt
         failures.push(sent["error"]);
         return "null";
       case "workers:resourceCall":
-        placementCalls.push(sent);
-        return placement;
+        resourceCalls.push(sent);
+        return sent["module"] === "repositories" ? repository : placement;
       default:
         return "null";
     }
@@ -247,7 +273,7 @@ const fakeOrganization = ({ workflow, step, fields, files, placement }: StoredSt
       return Option.match(maybeBytes, { onNone: () => new Response("", { status: 404 }), onSome: (bytes) => new Response(bytes) });
     },
   });
-  return { origin: server.url.origin, kept, takes, completions, failures, placementCalls, stop: () => server.stop(true) };
+  return { origin: server.url.origin, kept, takes, completions, failures, resourceCalls, stop: () => server.stop(true) };
 };
 
 const machineFile = { name: "machine.json", ref: "probe/machine.json" };
@@ -269,12 +295,17 @@ const placementCall = { run: "run-9", resource: "machines", module: "workers", f
 
 /**
  * Runs one step on a compute worker, on the worker's own code, and says what it told the organization and how often it
- * watched its launcher for more tasks. The launcher answers `stop` to each watch, as it does once a warm machine's launch
- * should end, and its session lasts longer than one task, so the machine never renews it.
+ * watched its launcher for more tasks. The worker imports `workflows` as the module the platform names. The launcher
+ * answers `stop` to each watch, as it does once a warm machine's launch should end, and its session lasts longer than one
+ * task, so the machine never renews it.
  */
-const runStoredStep = async (stored: StoredStep) => {
-  const { origin, stop, ...organization } = fakeOrganization(stored);
-  const { workflow, step } = stored;
+const runOnWorker = async (input: {
+  readonly stored: StoredStep;
+  readonly maybeBranch: Option.Option<StoredBranch>;
+  readonly workflows: Readonly<Record<string, unknown>>;
+}) => {
+  const { origin, stop, ...organization } = fakeOrganization(input.stored, input.maybeBranch);
+  const { workflow, step } = input.stored;
   // The environment the platform gives a machine for this workflow.
   const environment: ComputeWorkerEnvironment = {
     JIVE_ORGANIZATION_URL: origin,
@@ -304,8 +335,7 @@ const runStoredStep = async (stored: StoredStep) => {
   try {
     const exit = await Effect.runPromiseExit(
       pipe(
-        // The worker imports the module the platform names: this package's workflows export.
-        Effect.gen(() => runComputeWorker({ environment, importWorkflowModule: async () => packageWorkflows })),
+        Effect.gen(() => runComputeWorker({ environment, importWorkflowModule: async () => input.workflows })),
         Effect.provideService(WorkflowPlatformClient, organizationWorkerPlatform(environment)),
         Effect.provideService(MachineLaunch, launcher),
         Effect.provideService(SessionDeadline, { *move() {} }),
@@ -321,6 +351,9 @@ const runStoredStep = async (stored: StoredStep) => {
   }
 };
 
+/** Runs one step of a task that names no branch, on a worker that imports this package's workflows export. */
+const runStoredStep = (stored: StoredStep) => runOnWorker({ stored, maybeBranch: Option.none(), workflows: packageWorkflows });
+
 /** The mount as a passing check finds it: the known file is there, a write is refused and each fixture script exits with `status`. */
 const mountAnswering = (status: number) => ({
   read: spyOn(mountedInputs, "read").mockResolvedValue("jive-compute-check\n"),
@@ -328,13 +361,103 @@ const mountAnswering = (status: number) => ({
   change: spyOn(mountedInputs, "runScript").mockResolvedValue(status),
 });
 
-const MachineReport = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
-const machineReportIn = (kept: ReadonlyMap<string, Uint8Array>) =>
+const KeptReport = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
+/** The JSON report the run kept as its file `name`. */
+const reportIn = (kept: ReadonlyMap<string, Uint8Array>, name: string) =>
   pipe(
-    Option.fromUndefinedOr(kept.get("run-9/machine.json")),
-    Option.map((bytes) => Schema.decodeSync(MachineReport)(new TextDecoder().decode(bytes))),
+    Option.fromUndefinedOr(kept.get(`run-9/${name}`)),
+    Option.map((bytes) => Schema.decodeSync(KeptReport)(new TextDecoder().decode(bytes))),
     Option.getOrThrow,
   );
+const machineReportIn = (kept: ReadonlyMap<string, Uint8Array>) => reportIn(kept, "machine.json");
+
+/** Runs git for a fixture in `cwd` and answers what it printed; a git that fails fails the test, saying why. */
+const git = (cwd: string, args: ReadonlyArray<string>) => {
+  const proc = Bun.spawnSync(["git", "-c", "user.name=Test Bot", "-c", "user.email=test@jive.sh", "-c", "commit.gpgsign=false", ...args], { cwd });
+  if (proc.exitCode !== 0) throw new Error(`git ${args.join(" ")} exited with code ${proc.exitCode}: ${proc.stderr.toString()}`);
+  return proc.stdout.toString().trim();
+};
+
+/**
+ * The repository the git host serves: a bare repository in `root`, which git fetches by its path, and `push`, which makes
+ * a commit on its `main` and answers the commit.
+ */
+const gitHostRepository = (root: string) => {
+  const url = join(root, "mirror-fixture.git");
+  const seed = join(root, "seed");
+  git(root, ["init", "--quiet", "--bare", "-b", "main", url]);
+  git(root, ["init", "--quiet", "-b", "main", seed]);
+  const push = async (text: string) => {
+    await Bun.write(join(seed, "README.md"), text);
+    git(seed, ["add", "README.md"]);
+    git(seed, ["commit", "--quiet", "-m", text]);
+    git(seed, ["push", "--quiet", url, "main"]);
+    return git(seed, ["rev-parse", "HEAD"]);
+  };
+  return { url, push };
+};
+
+/**
+ * The module the worker imports for the mirror check, with the volume `mirrors` mounted at `volume`, a folder of the test,
+ * where a machine mounts it at /mnt/mirrors. Every other setting of the check is the package's own.
+ */
+const mirrorCheckMountedAt = (volume: string) => {
+  const { computeMirrorCheck } = packageWorkflows;
+  const steps = Object.entries(computeMirrorCheck.runnableSteps).map(([name, runnable]) => {
+    const maybeMachine = Option.map(runnable.maybeMachine, (machine) => {
+      const filesystems = machine.filesystems.map((mount) => ({ ...mount, path: volume }));
+      return { ...machine, filesystems };
+    });
+    return [name, { ...runnable, maybeMachine }] as const;
+  });
+  return { computeMirrorCheck: { ...computeMirrorCheck, runnableSteps: Object.fromEntries(steps) } };
+};
+
+/**
+ * Holds `lockPath` with the machine's `flock`, in a process of its own, as another machine's writer holds a mirror's lock
+ * while it fetches, until `release` closes the process's input.
+ */
+const holdElsewhere = async (lockPath: string) => {
+  const holder = Bun.spawn(["flock", "-x", lockPath, "sh", "-c", "echo held; exec cat"], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const reader = holder.stdout.getReader();
+  const first = await reader.read();
+  reader.releaseLock();
+  if (first.done || !new TextDecoder().decode(first.value).startsWith("held")) {
+    throw new Error(`flock did not hold ${lockPath}: ${await new Response(holder.stderr).text()}`);
+  }
+  const release = async () => {
+    await holder.stdin.end();
+    return holder.exited;
+  };
+  return { release, kill: () => holder.kill() };
+};
+
+const isCommand = Schema.is(Schema.Array(Schema.String));
+
+/**
+ * Lets every process through as `Bun.spawn` starts it, and keeps how each of the platform's tries at `lockPath` ended: its
+ * mirror lock runs `flock -n`, which exits 1 while another process holds the lock (worker/mirror-lock.ts). `refused`
+ * settles at the first such try.
+ */
+const watchLockAttempts = (lockPath: string) => {
+  const refused = Promise.withResolvers<void>();
+  const exits: Array<Promise<number>> = [];
+  const watching = new Proxy(Bun.spawn, {
+    apply(spawn, self, args) {
+      const started: { readonly exited: Promise<number> } = Reflect.apply(spawn, self, args);
+      const [command]: ReadonlyArray<unknown> = args;
+      if (!isCommand(command) || !command.includes("-n") || !command.includes(lockPath)) return started;
+      const exited = started.exited.then((code) => {
+        if (code === 1) refused.resolve();
+        return code;
+      });
+      exits.push(exited);
+      return started;
+    },
+  });
+  spyOn(Bun, "spawn").mockImplementation(watching);
+  return { refused: refused.promise, exits };
+};
 
 describe("the compute check on a compute worker", () => {
   beforeEach(() => {
@@ -365,7 +488,7 @@ describe("the compute check on a compute worker", () => {
   ])("$workflow $step on the stored task $stored writes down the same fields, files and note as 0.5.0", async ({ workflow, step, stored, mounted, note }) => {
     const { read, write } = mountAnswering(0);
     const run = await runStoredStep({ workflow, step, fields: stored, files: [], placement: verified });
-    expect(run.placementCalls).toEqual(mounted ? [placementCall] : []);
+    expect(run.resourceCalls).toEqual(mounted ? [placementCall] : []);
     const report = machineReportIn(run.kept);
     expect(run.completions).toStrictEqual([
       {
@@ -449,7 +572,7 @@ describe("the compute check on a compute worker", () => {
       const { read, write, change } = mountAnswering(0);
       const fields = { fixture, requestedBy: "42-1", machine: "checks/probe" };
       const run = await runStoredStep({ workflow: "computeMountCheck", step, fields, files: [machineFile], placement: PLACEMENT_REFUSED });
-      expect(run.placementCalls).toEqual([placementCall]);
+      expect(run.resourceCalls).toEqual([placementCall]);
       expect(run.failures).toEqual([expect.stringContaining("The organization did not verify the live machine placement")]);
       expect(run.completions).toEqual([]);
       for (const touched of [read, write, change]) expect(touched).not.toHaveBeenCalled();
@@ -463,7 +586,7 @@ describe("the compute check on a compute worker", () => {
       const { read, write, change } = mountAnswering(0);
       const fields = { fixture, requestedBy: "42-1", machine: "checks/probe" };
       const run = await runStoredStep({ workflow: "computeMountCheck", step, fields, files: [machineFile], placement });
-      expect(run.placementCalls).toEqual([placementCall]);
+      expect(run.resourceCalls).toEqual([placementCall]);
       expect(run.failures).toEqual([expect.stringContaining("The organization did not verify the live machine placement")]);
       expect(run.completions).toEqual([]);
       for (const touched of [read, write, change]) expect(touched).not.toHaveBeenCalled();
@@ -495,6 +618,213 @@ describe("the compute check on a compute worker", () => {
     for (const touched of [read, write, change]) expect(touched).not.toHaveBeenCalled();
     expect(run.failures).toHaveLength(1);
     expect(run.completions).toEqual([]);
+  });
+
+  /**
+   * The mirror check's two steps, each on a compute worker started for it, on the platform's own code at the version this
+   * package pins: the worker, its git mirrors and their lock (worker/compute-worker.ts, worker/git-mirror-run.ts,
+   * worker/git-workspace.ts and worker/mirror-lock.ts in @jive-sh/workflow-platform), with the machine's git and flock.
+   * Only the organization and the git host are fake, as in the platform's own tests of its mirrors
+   * (test/worker/git-workspace.test.ts there): the organization's server hands out one task and keeps what the worker
+   * reports, and the git host's `repositories.get` names a bare repository in a folder of the test by its path.
+   *
+   * What it proves: the worker checks the task out at the tip of the branch the task names, from the repository the
+   * organization bound to `source` and no other; each step records that commit in mirror.json and ends as it says; the
+   * read-only step checks out from the mirror the read-write one made, writing nothing to the volume; a fetch waits while
+   * another process holds the mirror's lock, and goes on once that process lets go; and a task with no checkout, or one the
+   * mirror can't give, fails its step.
+   *
+   * What it doesn't prove, which only the live run on a compute connector's machines does
+   * (https://github.com/jive-sh/workflow-platform/issues/60): the volume is a folder on this machine's disk, not an NFS share
+   * that several machines mount at /mnt/mirrors, so it shows neither that two machines' locks exclude each other nor that a
+   * read-only mount refuses writes. The step's write to the read-only volume is refused by a stub with EROFS, as the mount
+   * check's tests refuse theirs. The lock holder's hold runs no sleep, so how long it holds is not shown. That a failed step
+   * ends the task `failed` is the organization's server's doing, which this fake doesn't do.
+   */
+  describe("the mirror check, with the platform's git mirrors on a folder of the test", () => {
+    const repo = "jive-sh/mirror-fixture";
+    const maybeMain = Option.some({ repo, branch: "main" });
+    const bound: Readonly<Record<string, Binding>> = {
+      machines: { connection: "compute:c1", provider: "compute", type: "worker", instance: "pool" },
+      mirrors: { connection: "compute:c1", provider: "compute", type: "filesystem", instance: "pool/mirrors" },
+      source: { connection: "github:g1", provider: "git-host", type: "repository", instance: repo },
+    };
+    const sourceCall = { run: "run-9", resource: "source", module: "repositories", function: "get", args: {} };
+    const mirrorFile = { name: "mirror.json", ref: "run-9/mirror.json" };
+    const refusedWrite = () => spyOn(mirrorTools, "write").mockRejectedValue(Object.assign(new Error(), { code: "EROFS" }));
+
+    const roots: Array<string> = [];
+    afterEach(async () => {
+      for (const root of roots.splice(0)) {
+        // A test makes the volume unwritable; its owner may make it writable again to remove it.
+        Bun.spawnSync(["chmod", "-R", "u+w", root]);
+        await rm(root, { recursive: true, force: true });
+      }
+    });
+
+    /**
+     * A git host whose repository has one commit on `main`, an empty volume for the mirrors, and `run`, which runs one of the
+     * check's steps on a task of the branch `maybeAffinityBranch`, on a worker that mounts the volume as that step does.
+     */
+    const mirrorFixture = async () => {
+      const root = await mkdtemp(join(tmpdir(), "compute-mirror-check-"));
+      roots.push(root);
+      const volume = join(root, "volume");
+      await mkdir(volume);
+      const host = gitHostRepository(root);
+      const commit = await host.push("v1\n");
+      const repository = JSON.stringify({ status: "found", resource: { id: repo, visibility: "public", url: host.url } });
+      const workflows = mirrorCheckMountedAt(volume);
+      const run = (step: string, fields: StoredFields, maybeAffinityBranch: Option.Option<StoredBranch["affinityBranch"]>) =>
+        runOnWorker({
+          stored: { workflow: "computeMirrorCheck", step, fields, files: [], placement: verified },
+          maybeBranch: Option.map(maybeAffinityBranch, (affinityBranch) => ({ affinityBranch, resources: bound, repository })),
+          workflows,
+        });
+      return { volume, host, commit, mirrorPath: join(volume, "jive-sh", "mirror-fixture.git"), run };
+    };
+
+    test("fetchFromMirror and then readFromMirror check the task out at its branch's tip, keep mirror.json and end checked", async () => {
+      const { volume, commit, mirrorPath, run } = await mirrorFixture();
+      const write = refusedWrite();
+      const fetched = await run("fetchFromMirror", { requestedBy: "42-1" }, maybeMain);
+      expect(fetched.failures).toEqual([]);
+      // The worker asked the git host, as the run, where the repository bound to source is.
+      expect(fetched.resourceCalls).toEqual([sourceCall]);
+      const fetchedReport = reportIn(fetched.kept, "mirror.json");
+      expect(fetchedReport).toStrictEqual({
+        worker: "checks/one",
+        repo,
+        branch: "main",
+        commit,
+        enteredAt: expect.any(Number),
+        mirrorPackKib: expect.any(Number),
+        freshCloneMs: expect.any(Number),
+      });
+      const { mirrorPackKib, freshCloneMs } = fetchedReport;
+      expect(fetched.completions).toStrictEqual([
+        {
+          endState: "checked",
+          fields: { requestedBy: "42-1", machine: "checks/one" },
+          files: [mirrorFile],
+          note: `ran on checks/one at ${repo}#main ${commit}, from a mirror of ${String(mirrorPackKib)} KiB; a fresh clone took ${String(freshCloneMs)} ms`,
+        },
+      ]);
+      // The mirror on the volume holds the commit the step was checked out at.
+      expect(git(mirrorPath, ["rev-parse", "refs/remotes/origin/main"])).toBe(commit);
+
+      // A machine that mounts the volume read-only writes nothing there, so nothing may be written there now.
+      Bun.spawnSync(["chmod", "-R", "a-w", volume]);
+      const read = await run("readFromMirror", { requestedBy: "42-1" }, maybeMain);
+      expect(read.failures).toEqual([]);
+      expect(read.resourceCalls).toEqual([sourceCall]);
+      expect(reportIn(read.kept, "mirror.json")).toStrictEqual({ worker: "checks/one", repo, branch: "main", commit, write: "EROFS" });
+      expect(read.completions).toStrictEqual([
+        {
+          endState: "checked",
+          fields: { requestedBy: "42-1", machine: "checks/one" },
+          files: [mirrorFile],
+          note: `ran on checks/one at ${repo}#main ${commit} from a read-only mirror; a write was refused (EROFS)`,
+        },
+      ]);
+      // The step's probe is on the path a machine mounts the volume at (mirror-proof.ts), where the stub refuses it.
+      expect(write).toHaveBeenCalledWith(`${mirrorsPath}/write-probe`);
+      // Both machines stay to watch for their next task, and stop when their launcher says so.
+      for (const machine of [fetched, read]) expect(machine.watches).toEqual([Option.none()]);
+    });
+
+    test("fetchFromMirror, given holdSeconds, then takes with flock the lock of the mirror it was checked out from, and ends held", async () => {
+      const { commit, mirrorPath, run } = await mirrorFixture();
+      // The hold runs true in place of its sleep, so the test waits for nothing. Its flock still takes the real lock, which
+      // waits if the worker hadn't let go of it before the step.
+      const runCommand = mirrorTools.run;
+      const commands: Array<ReadonlyArray<string>> = [];
+      spyOn(mirrorTools, "run").mockImplementation((command) => {
+        commands.push(command);
+        return runCommand(Option.contains(Option.fromUndefinedOr(command[0]), "flock") ? [...command.slice(0, -2), "true"] : command);
+      });
+      const held = await run("fetchFromMirror", { holdSeconds: 7 }, maybeMain);
+      const lockPath = `${mirrorPath}.lock`;
+      expect(held.failures).toEqual([]);
+      expect(Option.fromUndefinedOr(commands.at(-1))).toEqual(Option.some(["flock", "-x", "-w", "60", lockPath, "sleep", "7"]));
+      expect(reportIn(held.kept, "mirror.json")).toMatchObject({ repo, branch: "main", commit });
+      expect(held.completions).toMatchObject([
+        {
+          endState: "held",
+          fields: { holdSeconds: 7, machine: "checks/one" },
+          files: [mirrorFile],
+          note: expect.stringContaining(`; then held ${lockPath} for 7 s`),
+        },
+      ]);
+    });
+
+    test("fetchFromMirror waits while another process holds the mirror's lock, and fetches once that process lets go", async () => {
+      const { commit, mirrorPath, run } = await mirrorFixture();
+      const lockPath = `${mirrorPath}.lock`;
+      await mkdir(dirname(lockPath), { recursive: true });
+      const holder = await holdElsewhere(lockPath);
+      try {
+        const attempts = watchLockAttempts(lockPath);
+        const fetching = run("fetchFromMirror", {}, maybeMain);
+        const first = await Promise.race([attempts.refused.then(() => "refused" as const), fetching.then(() => "ended" as const)]);
+        expect(first).toBe("refused");
+        // The worker found the lock held, and has written no mirror while it is.
+        expect(existsSync(mirrorPath)).toBe(false);
+        await holder.release();
+        const fetched = await fetching;
+        expect(fetched.failures).toEqual([]);
+        expect(fetched.completions).toMatchObject([{ endState: "checked", note: expect.stringContaining(` at ${repo}#main ${commit},`) }]);
+        // Refused while the other process held the lock, then held once, by the fetch.
+        const exits = await Promise.all(attempts.exits);
+        expect(exits.slice(0, 1)).toEqual([1]);
+        expect(exits.filter((code) => code !== 1)).toEqual([0]);
+      } finally {
+        holder.kill();
+      }
+    });
+
+    test.each([
+      { name: "names no branch, so has no checkout", step: "fetchFromMirror", maybeAffinityBranch: Option.none(), error: "the task has no checkout" },
+      { name: "names no branch, so has no checkout", step: "readFromMirror", maybeAffinityBranch: Option.none(), error: "the task has no checkout" },
+      {
+        name: "names a repository the organization bound to no resource of the step",
+        step: "fetchFromMirror",
+        maybeAffinityBranch: Option.some({ repo: "jive-sh/other", branch: "main" }),
+        error: "step fetchFromMirror may fetch only a repository bound to source; jive-sh/other is bound to none of them",
+      },
+      {
+        name: "names a branch the repository lacks",
+        step: "fetchFromMirror",
+        maybeAffinityBranch: Option.some({ repo, branch: "release" }),
+        error: `${repo} has no branch release`,
+      },
+      {
+        name: "reads before any machine made the mirror",
+        step: "readFromMirror",
+        maybeAffinityBranch: maybeMain,
+        error: `the volume holds no mirror of ${repo} at `,
+      },
+    ])("$step fails, keeping no mirror.json, for a task that $name", async ({ step, maybeAffinityBranch, error }) => {
+      const { run } = await mirrorFixture();
+      const write = refusedWrite();
+      const failed = await run(step, {}, maybeAffinityBranch);
+      expect(failed.failures).toEqual([expect.stringContaining(error)]);
+      expect(failed.completions).toEqual([]);
+      expect(failed.kept.size).toBe(0);
+      expect(write).not.toHaveBeenCalled();
+    });
+
+    test("readFromMirror fails, saying which, when the mirror is older than the task's branch, which a read-only machine can't fetch", async () => {
+      const { host, commit, run } = await mirrorFixture();
+      const write = refusedWrite();
+      expect((await run("fetchFromMirror", {}, maybeMain)).completions).toMatchObject([{ endState: "checked" }]);
+      const newer = await host.push("v2\n");
+      const read = await run("readFromMirror", {}, maybeMain);
+      expect(read.failures).toEqual([expect.stringContaining(`the mirror is older than main: it holds main at ${commit}, and main is at ${newer}`)]);
+      expect(read.completions).toEqual([]);
+      expect(read.kept.size).toBe(0);
+      expect(write).not.toHaveBeenCalled();
+    });
   });
 });
 
