@@ -251,7 +251,20 @@ const fakeOrganization = ({ workflow, step, fields, files, placement }: StoredSt
 };
 
 const machineFile = { name: "machine.json", ref: "probe/machine.json" };
+/**
+ * A placement the organization verified, which only the DigitalOcean connector's `workers.getPlacement` answers. No
+ * organization passes that call on to it: see `PLACEMENT_REFUSED`. The tests that pass with it show what the mount check's
+ * steps do with a verified placement, not that a platform gives one.
+ */
 const verified = '{"status":"verified"}';
+/**
+ * What the organization's server answers the mount check's `workers.getPlacement` on `machines`: a step may call a compute
+ * connector only to read its own bound filesystem (`mayReachCompute` in the platform's src/workflows/run-resources.ts, since
+ * 5.5.0, and in jive-abstract-organization before it), and the compute contract has no such operation. So every step of
+ * the mount check fails on a real organization until its placement check is decided
+ * (https://github.com/jive-sh/jive-agentic-workflow-compute-check/issues/4).
+ */
+const PLACEMENT_REFUSED = '{"status":"refused","reason":"A step can read only its bound filesystem."}';
 const placementCall = { run: "run-9", resource: "machines", module: "workers", function: "getPlacement", args: {} };
 
 /**
@@ -429,6 +442,19 @@ describe("the compute check on a compute worker", () => {
     expect(change).toHaveBeenCalledWith({ script: expect.any(String), fixture, job: "42-1" });
     expect(run.completions).toStrictEqual([{ endState }]);
   });
+
+  test.each(["onMountedMachine", "seedInputs", "cleanupInputs"])(
+    "%s fails, touching nothing on the mount, on the organization's refusal of getPlacement, which the compute contract lacks (issue #4)",
+    async (step) => {
+      const { read, write, change } = mountAnswering(0);
+      const fields = { fixture, requestedBy: "42-1", machine: "checks/probe" };
+      const run = await runStoredStep({ workflow: "computeMountCheck", step, fields, files: [machineFile], placement: PLACEMENT_REFUSED });
+      expect(run.placementCalls).toEqual([placementCall]);
+      expect(run.failures).toEqual([expect.stringContaining("The organization did not verify the live machine placement")]);
+      expect(run.completions).toEqual([]);
+      for (const touched of [read, write, change]) expect(touched).not.toHaveBeenCalled();
+    },
+  );
 
   const notVerified = ['{"status":"refused"}', '{"status":"Verified"}', '{"status":true}', '"verified"', '["verified"]', "{}", "null"];
   test.each(["onMountedMachine", "seedInputs", "cleanupInputs"].flatMap((step) => notVerified.map((placement) => ({ step, placement }))))(

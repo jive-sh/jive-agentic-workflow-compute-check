@@ -101,8 +101,16 @@ export const cleanupInputs = Workflow.stepsOf(computeMountCheckTask).code({
 
 const isVerifiedPlacement = Schema.is(Schema.Struct({ status: Schema.Literal("verified") }));
 
-/** This call belongs to the active run. The server reads and saves placement while its caller waits. */
-function* requirePlacement(): Effect.fn.Return<void, Resources.ResourceCallFailed | Cause.TimeoutError | Error, Resources.Resources> {
+/**
+ * This call belongs to the active run. The server reads and saves placement while its caller waits. A call the organization
+ * refuses fails as `ResourceCallRefused`, and one that got no answer as `ResourceCallFailed` (platform 6.11.0); either
+ * fails the run, which isn't tried again.
+ */
+function* requirePlacement(): Effect.fn.Return<
+  void,
+  Resources.ResourceCallFailed | Resources.ResourceCallRefused | Cause.TimeoutError | Error,
+  Resources.Resources
+> {
   const resources = yield* Resources.Resources;
   const receipt = yield* pipe(
     Effect.gen(() => resources.call(placement)),
